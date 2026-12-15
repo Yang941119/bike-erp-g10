@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出貨管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  出貨管理（shipments.html）
+  ---------------------------------------------------------------
+  集合名稱：shipments｜文件編號：出貨單號（例如 SH-20261215-001）
+  欄位：shipNo 出貨單號、shipDate 出貨日期、orderNo 來源客戶訂單號、
+        customerCode 客戶編號、customerName 客戶名稱、customerPhone 聯絡電話、
+        warehouse 出貨倉別、carrier 物流方式／單號、
+        items 出貨明細陣列（code, name, spec, unit, orderedQty,
+        shipQty 本次出貨量, unitPrice, subTotal, note）、
+        totalShipQty 總出貨數、subTotal 未稅總額、tax 稅額(5%)、
+        grandTotal 含稅總額、status 狀態（draft 待確認 / shipped 已出貨 / void 已作廢）、
+        note 出貨備註
+  權限：admin、sales、warehouse 可以進來；確認出貨時自動扣 products 庫存並更新 orders 狀態
+=====================================================================
+-->
+<style>
+  td.num, th.num { text-align: right; }
+  td input, td select { padding: 6px 8px; font-size: 14px; }
+  td input[readonly] { background: #F1EFEA; color: #5B6475; border-color: var(--line); }
+  .item-table th, .item-table td { padding: 6px; }
+  .inline-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .summary-wrap { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 16px; }
+  .summary-note { flex: 2; min-width: 260px; }
+  .summary-box {
+    flex: 1; min-width: 240px; background: var(--light);
+    border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px;
+  }
+  .sum-line { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 15px; }
+  .sum-line.total {
+    font-weight: 700; font-size: 18px; color: var(--teal);
+    border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; margin-bottom: 0;
+  }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 180px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .stock-hint { font-size: 13px; font-weight: 700; }
+  .stock-ok { color: var(--teal); }
+  .stock-low { color: var(--warn); }
+  .sum-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+  .sum-card span { font-size: 14px; color: #5B6475; }
+  .sum-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 2px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 出貨概況統計 ===== -->
+  <div class="sum-cards">
+    <div class="sum-card"><span>待確認出貨單</span><b id="statDraft">0 張</b></div>
+    <div class="sum-card"><span>已出貨單據</span><b id="statShipped">0 張</b></div>
+    <div class="sum-card"><span>已出貨總金額（含稅）</span><b id="statAmount">NT$ 0</b></div>
+  </div>
+
+  <!-- ===== 建立／編輯出貨單 ===== -->
+  <section class="card">
+    <div class="inline-bar">
+      <h2 id="formTitle">建立出貨單</h2>
+      <span class="muted" id="orderHint">請選擇待出貨的客戶訂單以帶入明細</span>
+    </div>
+
+    <div class="row">
+      <div style="flex:2;">
+        <label for="fSourceOrder">來源客戶訂單（待出貨）*</label>
+        <select id="fSourceOrder"></select>
+      </div>
+      <div><label for="fShipNo">出貨單號 *</label><input id="fShipNo" readonly></div>
+      <div><label for="fShipDate">出貨日期 *</label><input id="fShipDate" type="date"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fCustomer">客戶名稱</label><input id="fCustomer" readonly placeholder="選擇訂單自動帶入"></div>
+      <div><label for="fPhone">聯絡電話</label><input id="fPhone" readonly placeholder="選擇訂單自動帶入"></div>
+      <div>
+        <label for="fWarehouse">出貨倉別</label>
+        <select id="fWarehouse">
+          <option value="成品倉">成品倉</option>
+          <option value="半成品倉">半成品倉</option>
+          <option value="原物料總倉">原物料總倉</option>
+        </select>
+      </div>
+      <div><label for="fCarrier">物流方式／單號</label><input id="fCarrier" placeholder="例如：新竹貨運 / 12345678"></div>
+    </div>
+
+    <!-- 出貨明細表 -->
+    <div class="table-wrap">
+      <table class="item-table">
+        <thead>
+          <tr>
+            <th style="width:115px;">產品料號</th>
+            <th style="width:155px;">品名</th>
+            <th style="width:110px;">規格</th>
+            <th style="width:50px;">單位</th>
+            <th class="num" style="width:75px;">訂單量</th>
+            <th class="num" style="width:80px;">現有庫存</th>
+            <th class="num" style="width:85px;">本次出貨量 *</th>
+            <th class="num" style="width:85px;">成交單價</th>
+            <th class="num" style="width:95px;">未稅小計</th>
+            <th style="width:110px;">備註</th>
+          </tr>
+        </thead>
+        <tbody id="itemBody">
+          <tr><td colspan="10">尚未選擇客戶訂單</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 備註與金額彙總 -->
+    <div class="summary-wrap">
+      <div class="summary-note">
+        <label for="fNote">出貨備註／司機或客戶交代事項</label>
+        <input id="fNote" placeholder="例如：隨貨附檢驗報告、棧板包裝">
+        <p class="muted" style="margin:8px 0 0;">
+          • 「儲存草稿」可先保留出貨單；按下列表的「確認出貨」時，系統會扣除產品庫存並將訂單狀態更新為「已出貨」。
+        </p>
+      </div>
+      <div class="summary-box">
+        <div class="sum-line"><span>本次出貨總數：</span><b id="sumQty">0</b></div>
+        <div class="sum-line"><span>未稅總金額：</span><span>NT$ <b id="sumSubTotal">0</b></span></div>
+        <div class="sum-line"><span>營業稅 (5%)：</span><span>NT$ <b id="sumTax">0</b></span></div>
+        <div class="sum-line total"><span>含稅總計：</span><span>NT$ <b id="sumGrand">0</b></span></div>
+      </div>
+    </div>
+
+    <button id="btnSaveDraft" type="button">儲存出貨單（草稿）</button>
+    <button id="btnSaveAndShip" class="secondary" type="button">直接確認出貨並扣庫</button>
+    <button id="btnClear" class="secondary" type="button">清空重填</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <!-- ===== 出貨紀錄清單 ===== -->
+  <section class="card">
+    <h2>出貨紀錄清單</h2>
+    <div class="tools">
+      <div style="flex:1;"><label for="qText">搜尋（出貨單號、訂單號、客戶名稱、物流單號）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div>
+        <label for="qStatus">出貨狀態</label>
+        <select id="qStatus">
+          <option value="">全部</option>
+          <option value="draft">待確認</option>
+          <option value="shipped">已出貨</option>
+          <option value="void">已作廢</option>
+        </select>
+      </div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>出貨單號</th>
+            <th>出貨日期</th>
+            <th>來源訂單</th>
+            <th>客戶名稱</th>
+            <th>出貨倉別</th>
+            <th class="num">出貨總數</th>
+            <th class="num">含稅總額</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+let products = [];
+let orders = [];
+let shipments = [];
+let currentOrderMeta = null;
+const $ = id => document.getElementById(id);
+
+const STATUS_MAP = {
+  draft:   { text: "待確認", cls: "st-pending" },
+  shipped: { text: "已出貨", cls: "st-active" },
+  void:    { text: "已作廢", cls: "st-disabled" }
+};
+
+function genShipNo() {
+  const d = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const prefix = `SH-${d}-`;
+  const max = shipments
+    .filter(s => String(s.shipNo || s.id || "").startsWith(prefix))
+    .map(s => parseInt(String(s.shipNo || s.id).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+
+async function safeList(colName, sortField) {
+  try {
+    return await listData(colName, sortField);
+  } catch (_) {
+    return await listData(colName);
+  }
+}
+
+// ---------------------------------------------------------------
+// 2. 帶入待出貨訂單明細與即時計算
+// ---------------------------------------------------------------
+function renderSourceOrderOptions() {
+  const pendingOrders = orders.filter(o => o.status === "pending");
+  $("fSourceOrder").innerHTML = '<option value="">-- 請選擇待出貨的客戶訂單 --</option>' +
+    pendingOrders.map(o => {
+      const no = o.orderNo || o.id;
+      return `<option value="${esc(no)}">${esc(no)}｜${esc(o.customerName || "")}（交期 ${esc(o.deliveryDate || "")}｜共 ${Number(o.totalQty || 0)} 件）</option>`;
+    }).join("");
+}
+
+$("fSourceOrder").onchange = () => {
+  const no = $("fSourceOrder").value;
+  if (!no) {
+    currentOrderMeta = null;
+    $("fCustomer").value = "";
+    $("fPhone").value = "";
+    $("orderHint").textContent = "請選擇待出貨的客戶訂單以帶入明細";
+    $("itemBody").innerHTML = '<tr><td colspan="10">尚未選擇客戶訂單</td></tr>';
+    calcTotals();
+    return;
+  }
+
+  const o = orders.find(x => (x.orderNo || x.id) === no);
+  if (!o) return;
+  currentOrderMeta = o;
+
+  $("fCustomer").value = `${o.customerCode || ""}｜${o.customerName || ""}`;
+  $("fPhone").value = o.customerPhone || "無電話資料";
+  $("orderHint").textContent = `已帶入訂單 ${no}（預計交期 ${o.deliveryDate || "—"}）`;
+
+  const items = Array.isArray(o.items) ? o.items : [];
+  if (items.length === 0) {
+    $("itemBody").innerHTML = '<tr><td colspan="10">此訂單無訂購品項</td></tr>';
+    calcTotals();
+    return;
+  }
+
+  $("itemBody").innerHTML = items.map(item => {
+    const prod = products.find(p => (p.code || p.id) === item.code);
+    const stock = prod ? Number(prod.stock || 0) : 0;
+    const ordQty = Math.max(0, Number(item.qty || 0));
+    const defaultShip = Math.min(ordQty, Math.max(0, stock));
+    const price = Number(item.unitPrice || 0);
+    const sub = Math.round(defaultShip * price);
+    const stockCls = stock < ordQty ? "stock-low" : "stock-ok";
+
+    return `<tr data-code="${esc(item.code)}" data-ord-qty="${ordQty}">
+      <td><b>${esc(item.code)}</b></td>
+      <td><input class="i-name" readonly value="${esc(item.name || "")}"></td>
+      <td><input class="i-spec" readonly value="${esc(item.spec || "")}"></td>
+      <td><input class="i-unit" readonly style="text-align:center;" value="${esc(item.unit || "個")}"></td>
+      <td class="num">${ordQty.toLocaleString()}</td>
+      <td class="num"><span class="i-stock stock-hint ${stockCls}">${stock.toLocaleString()}</span></td>
+      <td><input class="i-ship num" type="number" min="0" max="${ordQty}" step="1" value="${defaultShip}"></td>
+      <td><input class="i-price num" type="number" min="0" step="1" value="${price}"></td>
+      <td><input class="i-sub num" readonly value="${sub.toLocaleString()}"></td>
+      <td><input class="i-note" value="${esc(item.note || "")}" placeholder="選填"></td>
+    </tr>`;
+  }).join("");
+
+  $("itemBody").querySelectorAll("tr").forEach(tr => {
+    tr.querySelector(".i-ship").oninput = () => calcRow(tr);
+    tr.querySelector(".i-price").oninput = () => calcRow(tr);
+  });
+
+  calcTotals();
+};
+
+function calcRow(tr) {
+  const code = tr.dataset.code;
+  const ordQty = Number(tr.dataset.ordQty || 0);
+  const prod = products.find(p => (p.code || p.id) === code);
+  const stock = prod ? Number(prod.stock || 0) : 0;
+
+  let shipQty = Math.max(0, Number(tr.querySelector(".i-ship").value || 0));
+  if (shipQty > ordQty) {
+    shipQty = ordQty;
+    tr.querySelector(".i-ship").value = shipQty;
+  }
+
+  const price = Math.max(0, Number(tr.querySelector(".i-price").value || 0));
+  tr.querySelector(".i-sub").value = Math.round(shipQty * price).toLocaleString();
+
+  const stockEl = tr.querySelector(".i-stock");
+  if (stockEl) {
+    if (shipQty > stock) {
+      stockEl.textContent = `${stock} (超 ${shipQty - stock})`;
+      stockEl.className = "i-stock stock-hint stock-low";
+    } else {
+      stockEl.textContent = stock.toLocaleString();
+      stockEl.className = "i-stock stock-hint stock-ok";
+    }
+  }
+
+  calcTotals();
+}
+
+function calcTotals() {
+  let totalShip = 0;
+  let subTotal = 0;
