@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工單管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  工單管理（workorders.html）
+  ---------------------------------------------------------------
+  集合名稱：workorders｜文件編號：工單單號（例如 WO-20261215-001）
+  欄位：woNo 工單單號、orderDate 開單日期、startDate 預計開工日、
+        dueDate 預計完工日、sourceOrderNo 來源客戶訂單號（選填）、
+        productCode 生產產品料號、productName 生產產品品名、
+        productSpec 產品規格、productUnit 單位、planQty 計畫生產數量、
+        completedQty 已完工數量、warehouse 完工入庫倉別、
+        line 產線／班別、bomVersion BOM版本、
+        materials 領料明細陣列（code, name, spec, unit, unitReq,
+        totalReq, stockAtPlan, shortage, unitCost, totalCost）、
+        totalMatCost 預計材料總成本、status 狀態（open 已開立 /
+        in_progress 生產中 / completed 已完工入庫 / cancelled 已取消）、
+        note 工單備註
+  權限：admin、production 可以進來；完工入庫時自動扣子件、加成品庫存
+=====================================================================
+-->
+<style>
+  td.num, th.num { text-align: right; }
+  td input, td select { padding: 6px 8px; font-size: 14px; }
+  td input[readonly] { background: #F1EFEA; color: #5B6475; border-color: var(--line); }
+  .item-table th, .item-table td { padding: 6px; }
+  .inline-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .summary-wrap { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 16px; }
+  .summary-note { flex: 2; min-width: 260px; }
+  .summary-box {
+    flex: 1; min-width: 240px; background: var(--light);
+    border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px;
+  }
+  .sum-line { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 15px; }
+  .sum-line.total {
+    font-weight: 700; font-size: 18px; color: var(--teal);
+    border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; margin-bottom: 0;
+  }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 180px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .sum-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .sum-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+  .sum-card span { font-size: 14px; color: #5B6475; }
+  .sum-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 2px; }
+  tr.shortage td { background: var(--warnbg); }
+  .badge-short { color: var(--warn); font-weight: 700; }
+  .badge-ok { color: var(--teal); font-weight: 700; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 工單概況統計 ===== -->
+  <div class="sum-cards">
+    <div class="sum-card"><span>執行中工單</span><b id="statActive">0 張</b></div>
+    <div class="sum-card"><span>已完工入庫</span><b id="statCompleted">0 張</b></div>
+    <div class="sum-card"><span>計畫生產總數</span><b id="statPlanQty">0</b></div>
+  </div>
+
+  <!-- ===== 開立／修改生產工單 ===== -->
+  <section class="card">
+    <div class="inline-bar">
+      <h2 id="formTitle">開立生產工單</h2>
+      <span class="muted" id="bomHint">請先選擇生產產品（或帶入待出貨訂單）</span>
+    </div>
+
+    <!-- 來源訂單快速帶入（選填） -->
+    <div class="row">
+      <div style="flex:2;">
+        <label for="fSourceOrder">快速帶入待出貨客戶訂單（選填）</label>
+        <select id="fSourceOrder"></select>
+      </div>
+      <div><label for="fWoNo">工單單號 *</label><input id="fWoNo" readonly></div>
+      <div><label for="fOrderDate">開單日期 *</label><input id="fOrderDate" type="date"></div>
+    </div>
+
+    <!-- 產品與排程資訊 -->
+    <div class="row">
+      <div style="flex:2;">
+        <label for="fProduct">生產產品料號 *</label>
+        <select id="fProduct"></select>
+      </div>
+      <div><label for="fPlanQty">計畫生產數量 *</label><input id="fPlanQty" type="number" min="1" step="1" value="10"></div>
+      <div><label for="fBomVer">BOM 版本</label><input id="fBomVer" readonly placeholder="自動帶入"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fStartDate">預計開工日 *</label><input id="fStartDate" type="date"></div>
+      <div><label for="fDueDate">預計完工日 *</label><input id="fDueDate" type="date"></div>
+      <div>
+        <label for="fLine">生產線別</label>
+        <select id="fLine">
+          <option value="L1-傳動組裝線">L1-傳動組裝線</option>
+          <option value="L2-車架與煞車線">L2-車架與煞車線</option>
+          <option value="L3-輪組與懸吊線">L3-輪組與懸吊線</option>
+          <option value="L4-E-Bike電控線">L4-E-Bike電控線</option>
+        </select>
+      </div>
+      <div>
+        <label for="fWarehouse">完工入庫倉別</label>
+        <select id="fWarehouse">
+          <option value="成品倉">成品倉</option>
+          <option value="半成品倉">半成品倉</option>
+          <option value="原物料總倉">原物料總倉</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- 依 BOM 展開之應領用子件清單 -->
+    <h2 style="margin-top:18px;font-size:17px;">BOM 應領用子件與庫存檢核</h2>
+    <div class="table-wrap">
+      <table class="item-table">
+        <thead>
+          <tr>
+            <th style="width:120px;">子件料號</th>
+            <th style="width:155px;">子件品名</th>
+            <th style="width:115px;">規格</th>
+            <th style="width:50px;">單位</th>
+            <th class="num" style="width:95px;">單件用量(含損耗)</th>
+            <th class="num" style="width:85px;">應領總量</th>
+            <th class="num" style="width:85px;">現有庫存</th>
+            <th class="num" style="width:80px;">缺料數量</th>
+            <th class="num" style="width:95px;">材料成本小計</th>
+            <th style="width:85px;">備料狀態</th>
+          </tr>
+        </thead>
+        <tbody id="matBody">
+          <tr><td colspan="10">尚未選擇產品或該產品尚未建立 BOM 清單</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 備註與彙總 -->
+    <div class="summary-wrap">
+      <div class="summary-note">
+        <label for="fNote">工單備註／製程指示</label>
+        <input id="fNote" placeholder="例如：注意扭力值、客戶訂單急件、表面防刮包裝">
+        <p class="muted" style="margin:8px 0 0;">
+          • 「確認完工入庫」時，系統會自動扣減上方子件的現有庫存，並增加本工單「生產產品」的現有庫存。
+        </p>
+      </div>
+      <div class="summary-box">
+        <div class="sum-line"><span>子件項數：</span><b id="sumMatCount">0 項</b></div>
+        <div class="sum-line"><span>缺料品項數：</span><b id="sumShortCount" style="color:var(--warn);">0 項</b></div>
+        <div class="sum-line total"><span>預計材料成本：</span><span>NT$ <b id="sumMatCost">0</b></span></div>
+      </div>
+    </div>
+
+    <button id="btnSave" type="button">開立工單</button>
+    <button id="btnCancelEdit" class="secondary hidden" type="button">取消修改</button>
+    <button id="btnClear" class="secondary" type="button">清空重填</button>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <!-- ===== 工單執行清單 ===== -->
+  <section class="card">
+    <h2>生產工單清單</h2>
+    <div class="tools">
+      <div style="flex:1;"><label for="qText">搜尋（工單號、來源訂單號、產品料號、品名、產線）</label><input id="qText" placeholder="輸入關鍵字"></div>
+      <div>
+        <label for="qStatus">工單狀態</label>
+        <select id="qStatus">
+          <option value="">全部</option>
+          <option value="open">已開立</option>
+          <option value="in_progress">生產中</option>
+          <option value="completed">已完工入庫</option>
+          <option value="cancelled">已取消</option>
+        </select>
+      </div>
+      <div><button id="btnCsv" class="secondary" type="button">匯出 CSV</button></div>
+    </div>
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>工單單號</th>
+            <th>生產產品</th>
+            <th class="num">計畫數量</th>
+            <th>產線</th>
+            <th>預計完工日</th>
+            <th>來源訂單</th>
+            <th class="num">預計材料成本</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, getData, updateData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+let products = [];
+let boms = [];
+let orders = [];
+let workorders = [];
+let editingNo = null;
+let currentMaterials = [];
+const $ = id => document.getElementById(id);
+
+const STATUS_MAP = {
+  open:        { text: "已開立", cls: "st-pending" },
+  in_progress: { text: "生產中", cls: "st-pending" },
+  completed:   { text: "已完工入庫", cls: "st-active" },
+  cancelled:   { text: "已取消", cls: "st-disabled" }
+};
+
+function genWoNo() {
+  const d = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const prefix = `WO-${d}-`;
+  const max = workorders
+    .filter(w => String(w.woNo || w.id || "").startsWith(prefix))
+    .map(w => parseInt(String(w.woNo || w.id).slice(prefix.length), 10) || 0)
+    .reduce((a, b) => Math.max(a, b), 0);
+  return prefix + String(max + 1).padStart(3, "0");
+}
+
+async function safeList(colName, sortField) {
+  try {
+    return await listData(colName, sortField);
+  } catch (_) {
+    return await listData(colName);
+  }
+}
+
+// ---------------------------------------------------------------
+// 2. 選單渲染與 BOM 展開計算
+// ---------------------------------------------------------------
+function renderSourceOrderOptions() {
+  const pendingOrders = orders.filter(o => o.status === "pending");
+  $("fSourceOrder").innerHTML = '<option value="">-- 不綁定客戶訂單（自行備庫生產） --</option>' +
+    pendingOrders.map(o => {
+      const no = o.orderNo || o.id;
+      const firstItem = (o.items && o.items[0]) ? `${o.items[0].code} x${o.items[0].qty}` : "";
+      return `<option value="${esc(no)}">${esc(no)}｜${esc(o.customerName || "")}（交期 ${esc(o.deliveryDate || "")}｜${esc(firstItem)}）</option>`;
+    }).join("");
+}
+
+function renderProductOptions() {
+  const cur = $("fProduct").value;
+  $("fProduct").innerHTML = '<option value="">-- 請選擇生產產品 --</option>' +
+    products.map(p => {
+      const code = p.code || p.id;
+      const hasBom = boms.some(b => (b.parentCode || b.id) === code);
+      return `<option value="${esc(code)}">${esc(code)}｜${esc(p.name || "")}${hasBom ? " [有BOM]" : " [無BOM]"}</option>`;
+    }).join("");
+  if (cur) $("fProduct").value = cur;
+}
+
+$("fSourceOrder").onchange = () => {
+  const no = $("fSourceOrder").value;
+  if (!no) return;
+  const o = orders.find(x => (x.orderNo || x.id) === no);
+  if (!o || !o.items || o.items.length === 0) return;
+
+  // 帶入第一項訂單產品與數量，若有多項則在備註提醒
+  const first = o.items[0];
+  $("fProduct").value = first.code || "";
+  $("fPlanQty").value = Math.max(1, Number(first.qty || 1));
+  if (o.deliveryDate) $("fDueDate").value = o.deliveryDate;
+  if (o.items.length > 1) {
+    $("fNote").value = `來源訂單 ${no} 共 ${o.items.length} 項，目前帶入第 1 項 ${first.code}。`;
+  } else {
+    $("fNote").value = `來源客戶訂單：${no}（${o.customerName || ""}）`;
+  }
+  recalcMaterials();
+};
+
+function recalcMaterials() {
+  const prodCode = $("fProduct").value;
+  const planQty = Math.max(1, Number($("fPlanQty").value || 1));
+  currentMaterials = [];
+
+  if (!prodCode) {
+    $("fBomVer").value = "";
+    $("bomHint").textContent = "請先選擇生產產品（或帶入待出貨訂單）";
+    $("matBody").innerHTML = '<tr><td colspan="10">尚未選擇產品</td></tr>';
+    $("sumMatCount").textContent = "0 項";
+    $("sumShortCount").textContent = "0 項";
+    $("sumMatCost").textContent = "0";
+    return;
+  }
+
+  const bom = boms.find(b => (b.parentCode || b.id) === prodCode);
+  if (!bom || !Array.isArray(bom.items) || bom.items.length === 0) {
+    $("fBomVer").value = "無 BOM";
+    $("bomHint").textContent = `⚠ 產品 ${prodCode} 尚未建立 BOM，請先至「BOM 物料清單」建立`;
+    $("matBody").innerHTML = '<tr><td colspan="10">此產品尚未建立 BOM 清單，仍可開立工單但無自動領料明細</td></tr>';
+    $("sumMatCount").textContent = "0 項";
+    $("sumShortCount").textContent = "0 項";
+    $("sumMatCost").textContent = "0";
+    return;
+  }
+
+  $("fBomVer").value = bom.version || "V1.0";
+  $("bomHint").textContent = `已套用 ${prodCode} BOM（${bom.version || "V1.0"}，基準量 ${bom.baseQty || 1}）`;
+
+  const baseQty = Math.max(1, Number(bom.baseQty || 1));
+  const ratio = planQty / baseQty;
+  let shortItems = 0;
+  let totalMatCost = 0;
+
+  currentMaterials = bom.items.map(item => {
+    const prod = products.find(p => (p.code || p.id) === item.code);
+    const stock = prod ? Number(prod.stock || 0) : 0;
+    const unitCost = Number(item.unitCost ?? (prod ? prod.stdCost : 0) ?? 0);
+    const unitReq = Number(item.qty || 0) * (1 + Number(item.scrapRate || 0) / 100);
+    const totalReq = Math.ceil(unitReq * ratio * 100) / 100;
+    const shortage = Math.max(0, Math.round((totalReq - stock) * 100) / 100);
+    const totalCost = Math.round(totalReq * unitCost * 100) / 100;
+
+    if (shortage > 0) shortItems++;
+    totalMatCost += totalCost;
+
+    return {
+      code: item.code,
+      name: item.name || (prod ? prod.name : ""),
+      spec: item.spec || (prod ? prod.spec : ""),
+      unit: item.unit || (prod ? prod.unit : "個"),
+      unitReq: Math.round(unitReq * 1000) / 1000,
+      totalReq,
+      stockAtPlan: stock,
+      shortage,
+      unitCost,
+      totalCost
+    };
+  });
+
+  totalMatCost = Math.round(totalMatCost * 100) / 100;
+
+  $("matBody").innerHTML = currentMaterials.map(m => {
+    const isShort = m.shortage > 0;
+    return `<tr class="${isShort ? "shortage" : ""}">
+      <td><b>${esc(m.code)}</b></td>
+      <td>${esc(m.name)}</td>
+      <td>${esc(m.spec)}</td>
+      <td>${esc(m.unit)}</td>
+      <td class="num">${m.unitReq}</td>
+      <td class="num"><b>${m.totalReq.toLocaleString()}</b></td>
+      <td class="num">${m.stockAtPlan.toLocaleString()}</td>
+      <td class="num">${isShort ? `<span class="badge-short">${m.shortage.toLocaleString()}</span>` : "0"}</td>
+      <td class="num">NT$ ${m.totalCost.toLocaleString()}</td>
+      <td>${isShort ? '<span class="badge-short">⚠ 缺料</span>' : '<span class="badge-ok">✔ 齊套</span>'}</td>
+    </tr>`;
+  }).join("");
+
+  $("sumMatCount").textContent = `${currentMaterials.length} 項`;
+  $("sumShortCount").textContent = `${shortItems} 項`;
+  $("sumMatCost").textContent = totalMatCost.toLocaleString();
+}
+
+$("fProduct").onchange = recalcMaterials;
+$("fPlanQty").oninput = recalcMaterials;
+
+function resetForm() {
+  editingNo = null;
+  $("formTitle").textContent = "開立生產工單";
+  $("btnSave").textContent = "開立工單";
+  $("btnCancelEdit").classList.add("hidden");
+  $("fProduct").disabled = false;
+
+  const today = new Date();
+  const next3Days = new Date(today.getTime() + 3 * 86400000);
+
+  $("fWoNo").value = genWoNo();
+  $("fOrderDate").value = today.toISOString().slice(0, 10);
+  $("fStartDate").value = today.toISOString().slice(0, 10);
+  $("fDueDate").value = next3Days.toISOString().slice(0, 10);
+  $("fSourceOrder").value = "";
+  $("fProduct").value = "";
+  $("fPlanQty").value = 10;
+  $("fLine").value = "L1-傳動組裝線";
+  $("fWarehouse").value = "成品倉";
+  $("fNote").value = "";
+  recalcMaterials();
+}
+
+$("btnCancelEdit").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+$("btnClear").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+
+// ---------------------------------------------------------------
+// 3. 開立／修改工單
+// ---------------------------------------------------------------
+$("btnSave").onclick = async () => {
+  const woNo = $("fWoNo").value.trim();
+  const orderDate = $("fOrderDate").value;
+  const startDate = $("fStartDate").value;
+  const dueDate = $("fDueDate").value;
+  const sourceOrderNo = $("fSourceOrder").value;
+  const productCode = $("fProduct").value;
+  const prod = products.find(p => (p.code || p.id) === productCode);
+  const planQty = Math.max(1, Number($("fPlanQty").value || 1));
+  const line = $("fLine").value;
+  const warehouse = $("fWarehouse").value;
+  const note = $("fNote").value.trim();
+
+  if (!orderDate || !startDate || !dueDate || !productCode || !prod) {
+    return showMsg("formMsg", "開單日期、預計開工日、預計完工日與生產產品為必填", "err");
+  }
+  if (dueDate < startDate) {
+    return showMsg("formMsg", "預計完工日不可早於預計開工日", "err");
+  }
+
+  recalcMaterials();
+  const totalMatCost = Math.round(currentMaterials.reduce((s, m) => s + Number(m.totalCost || 0), 0) * 100) / 100;
+
+  try {
+    $("btnSave").disabled = true;
+    const existing = editingNo ? workorders.find(w => (w.woNo || w.id) === editingNo) : null;
+    await setData("workorders", woNo, {
+      woNo,
+      orderDate,
+      startDate,
+      dueDate,
+      sourceOrderNo,
+      productCode,
+      productName: prod.name || "",
+      productSpec: prod.spec || "",
+      productUnit: prod.unit || "個",
+      planQty,
+      completedQty: existing ? Number(existing.completedQty || 0) : 0,
+      line,
+      warehouse,
+      bomVersion: $("fBomVer").value || "無 BOM",
+      materials: currentMaterials,
+      totalMatCost,
+      status: existing ? (existing.status || "open") : "open",
+      note
+    });
+
+    showMsg("formMsg", `${editingNo ? "已更新" : "已開立"}工單 ${woNo}（${prod.code} × ${planQty}）`, "ok");
+    await loadAll();
+    resetForm();
+  } catch (err) {
+    showMsg("formMsg", errorText(err), "err");
+  } finally {
+    $("btnSave").disabled = false;
+  }
+};
+
+function startEdit(woNo) {
+  const w = workorders.find(x => (x.woNo || x.id) === woNo);
+  if (!w) return;
+  editingNo = woNo;
+  $("formTitle").textContent = `修改工單：${w.woNo || w.id}`;
+  $("btnSave").textContent = "儲存修改";
+  $("btnCancelEdit").classList.remove("hidden");
+
+  $("fWoNo").value = w.woNo || w.id;
+  $("fOrderDate").value = w.orderDate || "";
+  $("fStartDate").value = w.startDate || "";
+  $("fDueDate").value = w.dueDate || "";
+  $("fSourceOrder").value = w.sourceOrderNo || "";
+  $("fProduct").value = w.productCode || "";
+  $("fProduct").disabled = true;
+  $("fPlanQty").value = w.planQty || 1;
+  $("fLine").value = w.line || "L1-傳動組裝線";
+  $("fWarehouse").value = w.warehouse || "成品倉";
+  $("fNote").value = w.note || "";
+
+  recalcMaterials();
+  $("formMsg").className = "msg";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// ---------------------------------------------------------------
+// 4. 載入資料、統計與列表動作（開始生產、完工入庫、取消、刪除）
+// ---------------------------------------------------------------
+async function loadAll() {
+  try {
+    [products, boms, orders, workorders] = await Promise.all([
+      safeList("products", "code"),
+      safeList("boms", "parentCode"),
+      safeList("orders", "orderNo"),
+      safeList("workorders", "woNo")
+    ]);
+    workorders.reverse();
+    renderSourceOrderOptions();
+    renderProductOptions();
+    renderStats();
+    renderList();
+  } catch (err) {
+    showMsg("listMsg", errorText(err), "err");
+  }
+}
+
+function renderStats() {
+  const activeCount = workorders.filter(w => w.status === "open" || w.status === "in_progress").length;
+  const compCount = workorders.filter(w => w.status === "completed").length;
+  const planSum = workorders
+    .filter(w => w.status !== "cancelled")
+    .reduce((sum, w) => sum + Number(w.planQty || 0), 0);
+
+  $("statActive").textContent = `${activeCount} 張`;
+  $("statCompleted").textContent = `${compCount} 張`;
+  $("statPlanQty").textContent = planSum.toLocaleString();
+}
+
+function filteredWorkorders() {
+  const text = $("qText").value.trim().toLowerCase();
+  const st = $("qStatus").value;
+  return workorders.filter(w => {
+    const matchText = !text || [
+      w.woNo || w.id, w.sourceOrderNo, w.productCode, w.productName, w.line, w.note
+    ].join(" ").toLowerCase().includes(text);
+    const matchStatus = !st || w.status === st;
+    return matchText && matchStatus;
+  });
+}
+
+function renderList() {
+  const rows = filteredWorkorders();
+  $("count").textContent = `共 ${rows.length} 張工單`;
+  const isAdmin = hasRole("admin");
+
+  $("list").innerHTML = rows.map(w => {
+    const no = w.woNo || w.id;
+    const st = STATUS_MAP[w.status] || { text: w.status || "已開立", cls: "st-pending" };
+    const canWork = w.status === "open" || w.status === "in_progress";
+    return `<tr>
+      <td><b>${esc(no)}</b></td>
+      <td>${esc(w.productCode)}｜${esc(w.productName)}</td>
+      <td class="num">${Number(w.planQty || 0).toLocaleString()} ${esc(w.productUnit || "個")}</td>
+      <td>${esc(w.line)}</td>
+      <td>${esc(w.dueDate)}</td>
+      <td>${esc(w.sourceOrderNo || "—")}</td>
+      <td class="num">NT$ ${Number(w.totalMatCost || 0).toLocaleString()}</td>
+      <td><span class="st ${st.cls}">${st.text}</span></td>
+      <td>
+        <button class="small secondary" data-view="${esc(no)}">領料明細</button>
+        ${w.status === "open" ? `<button class="small secondary" data-start="${esc(no)}">開工</button>` : ""}
+        ${canWork ? `<button class="small" data-complete="${esc(no)}">完工入庫</button>` : ""}
+        ${canWork ? `<button class="small secondary" data-edit="${esc(no)}">修改</button>` : ""}
+        ${canWork ? `<button class="small danger" data-cancel="${esc(no)}">取消</button>` : ""}
+        ${isAdmin && w.status === "cancelled" ? `<button class="small danger" data-del="${esc(no)}">刪除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="9">目前沒有符合的工單資料</td></tr>';
+
+  // 查看領料明細
+  document.querySelectorAll("[data-view]").forEach(btn => {
+    btn.onclick = () => {
+      const w = workorders.find(x => (x.woNo || x.id) === btn.dataset.view);
+      if (!w) return;
+      const matLines = (w.materials && w.materials.length > 0)
+        ? w.materials.map((m, idx) =>
+            `${idx + 1}. [${m.code}] ${m.name}｜應領：${m.totalReq} ${m.unit}｜開單時庫存：${m.stockAtPlan}｜缺料：${m.shortage}`
+          ).join("\n")
+        : "無 BOM 領料明細";
+      alert(
+        `【工單明細】${w.woNo || w.id}（${(STATUS_MAP[w.status] || {}).text || w.status}）\n` +
+        `生產產品：${w.productCode} ${w.productName} × ${w.planQty} ${w.productUnit || "個"}\n` +
+        `產線：${w.line}｜入庫倉：${w.warehouse}｜預計完工：${w.dueDate}\n` +
+        `----------------------------------------\n` +
+        `${matLines}\n` +
+        `----------------------------------------\n` +
+        `預計材料成本：NT$ ${Number(w.totalMatCost || 0).toLocaleString()}\n` +
+        `備註：${w.note || "無"}`
+      );
+    };
+  });
+
+  // 標記生產中
+  document.querySelectorAll("[data-start]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.start;
+      try {
+        await updateData("workorders", no, { status: "in_progress" });
+        showMsg("listMsg", `工單 ${no} 已轉為「生產中」`, "ok");
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+
+  // 完工入庫：扣子件庫存、加成品庫存
+  document.querySelectorAll("[data-complete]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.complete;
+      const w = workorders.find(x => (x.woNo || x.id) === no);
+      if (!w) return;
+
+      try {
+        // 先讀取最新子件庫存並檢查是否足夠
+        const latestMats = [];
+        for (const m of (w.materials || [])) {
+          const req = Number(m.totalReq || 0);
+          if (req <= 0) continue;
+          const p = await getData("products", m.code);
+          const curStock = p ? Number(p.stock || 0) : 0;
+          if (!p || curStock < req) {
+            return showMsg(
+              "listMsg",
+              `子件庫存不足，無法完工入庫：${m.code}（${m.name}）需領用 ${req}，現有庫存 ${curStock}`,
+              "err"
+            );
+          }
+          latestMats.push({ code: m.code, newStock: curStock - req });
+        }
+
+        const targetProd = await getData("products", w.productCode);
+        if (!targetProd) {
+          return showMsg("listMsg", `找不到生產產品 ${w.productCode}，無法入庫`, "err");
+        }
+
+        if (!confirm(`確定將工單 ${no} 辦理「完工入庫」？\n將扣除 ${latestMats.length} 項子件庫存，並增加 ${w.productCode} 庫存 +${w.planQty}。`)) return;
+
+        for (const item of latestMats) {
+          await updateData("products", item.code, { stock: item.newStock });
+        }
+        const newProdStock = Number(targetProd.stock || 0) + Number(w.planQty || 0);
+        await updateData("products", w.productCode, { stock: newProdStock });
+        await updateData("workorders", no, {
+          status: "completed",
+          completedQty: Number(w.planQty || 0)
+        });
+
+        showMsg("listMsg", `工單 ${no} 已完工入庫！${w.productCode} 庫存已增加 ${w.planQty}。`, "ok");
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+
+  document.querySelectorAll("[data-edit]").forEach(btn => btn.onclick = () => startEdit(btn.dataset.edit));
+
+  document.querySelectorAll("[data-cancel]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.cancel;
+      if (!confirm(`確定要取消工單 ${no}？`)) return;
+      try {
+        await updateData("workorders", no, { status: "cancelled" });
+        showMsg("listMsg", `已取消工單 ${no}`, "ok");
+        if (editingNo === no) resetForm();
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+
+  document.querySelectorAll("[data-del]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.del;
+      if (!confirm(`確定要永久刪除已取消的工單 ${no}？`)) return;
+      try {
+        await deleteData("workorders", no);
+        showMsg("listMsg", `已刪除工單 ${no}`, "ok");
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", errorText(err), "err");
+      }
+    };
+  });
+}
+
+$("qText").oninput = renderList;
+$("qStatus").onchange = renderList;
+
+// ---------------------------------------------------------------
+// 5. 匯出 CSV
+// ---------------------------------------------------------------
+$("btnCsv").onclick = () => {
+  const head = ["工單單號", "開單日期", "預計開工日", "預計完工日", "來源訂單", "生產料號", "生產產品", "計畫數量", "產線", "入庫倉別", "預計材料成本", "工單狀態"];
+  const rows = filteredWorkorders().map(w => [
+    w.woNo || w.id, w.orderDate, w.startDate, w.dueDate, w.sourceOrderNo || "",
+    w.productCode, w.productName, w.planQty, w.line, w.warehouse,
+    w.totalMatCost || 0, (STATUS_MAP[w.status] || {}).text || w.status
+  ]);
+  const csv = [head, ...rows].map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `生產工單清單_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+try {
+  await requirePage({ roles: ["admin", "production"] });
+  await loadAll();
+  resetForm();
+} catch (err) {
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(errorText(err))}</p></div>`;
+}
+</script>
+</body>
+</html>
