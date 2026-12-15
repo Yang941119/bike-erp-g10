@@ -5,27 +5,239 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>首頁｜自行車零件廠 ERP</title>
 <link rel="stylesheet" href="style.css">
-<!-- 首頁：依登入者的角色，列出可以使用的功能 -->
+<!-- 首頁：依登入者的角色顯示營運摘要與可用功能 -->
+<style>
+  .hero-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    background: linear-gradient(135deg, var(--card) 0%, var(--mint) 100%);
+  }
+  .hero-card h2 {
+    margin: 0 0 4px;
+    font-size: 22px;
+  }
+  .hero-sub {
+    margin: 0;
+    color: #475569;
+    font-size: 15px;
+  }
+  .role-pill {
+    display: inline-block;
+    background: var(--dark);
+    color: var(--light);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .kpi-box {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-box span {
+    display: block;
+    font-size: 14px;
+    color: #5B6475;
+  }
+  .kpi-box b {
+    display: block;
+    font-size: 24px;
+    color: var(--teal);
+    margin-top: 4px;
+  }
+  .kpi-box.warn b {
+    color: var(--warn);
+  }
+  .group-title {
+    font-size: 17px;
+    margin: 0 0 12px;
+    color: var(--dark);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .group-title::before {
+    content: "";
+    display: inline-block;
+    width: 4px;
+    height: 18px;
+    background: var(--teal);
+    border-radius: 2px;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 14px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px;
+    color: var(--dark);
+    text-decoration: none;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .tile:hover {
+    border-color: var(--teal);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 14px rgba(31, 42, 68, 0.06);
+  }
+  .tile-title {
+    font-weight: 700;
+    font-size: 18px;
+    color: var(--dark);
+  }
+  .tile-desc {
+    font-size: 14px;
+    color: #5B6475;
+    line-height: 1.45;
+  }
+  .tile-go {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--teal);
+    margin-top: 4px;
+  }
+</style>
 </head>
 <body class="loading">
 <header id="appHeader"></header>
 <main>
-  <section class="card">
-    <h2 id="hello">歡迎</h2>
-    <p>請選擇要使用的功能：</p>
-    <div id="tiles" class="tiles"></div>
+
+  <!-- 歡迎與目前身分 -->
+  <section class="card hero-card">
+    <div>
+      <h2 id="hello">歡迎回來</h2>
+      <p id="todayText" class="hero-sub">自行車零件廠 ERP 工作台</p>
+    </div>
+    <span id="roleBadge" class="role-pill">角色</span>
   </section>
+
+  <!-- 營運重點摘要 -->
+  <section class="kpi-grid">
+    <div class="kpi-box">
+      <span>產品主檔品項</span>
+      <b id="kpiProducts">—</b>
+    </div>
+    <div class="kpi-box warn">
+      <span>低於安全庫存</span>
+      <b id="kpiLowStock">—</b>
+    </div>
+    <div class="kpi-box">
+      <span>進貨驗收單數</span>
+      <b id="kpiReceiving">—</b>
+    </div>
+    <div class="kpi-box">
+      <span>生產工單數</span>
+      <b id="kpiWorkorders">—</b>
+    </div>
+  </section>
+
+  <!-- 主檔與系統管理 -->
+  <section class="card">
+    <h2 class="group-title">主檔與系統管理</h2>
+    <div id="masterTiles" class="tiles"></div>
+  </section>
+
+  <!-- 產銷與庫存作業 -->
+  <section class="card">
+    <h2 class="group-title">產銷與庫存作業</h2>
+    <div id="opsTiles" class="tiles"></div>
+  </section>
+
 </main>
 
 <script type="module">
-import { requirePage, PAGES, ROLES, esc } from "./common.js";
+import { requirePage, PAGES, ROLES, listData, esc } from "./common.js";
+
+const DESC_MAP = {
+  "customers.html":  "維護客戶編號、名稱與聯絡電話",
+  "products.html":   "管理七大系統料號、售價、標準成本與庫存",
+  "bom.html":        "建立物料清單、損耗率與備料齊套試算",
+  "receiving.html":  "點收進貨、品管判定並自動累加庫存",
+  "workorders.html": "開立生產工單、檢核領料與完工入庫",
+  "shipments.html":  "開立出貨單、追蹤物流並扣除產品庫存",
+  "members.html":    "審核新註冊帳號、調整角色與啟用狀態"
+};
+
+const MASTER_FILES = new Set(["customers.html", "products.html", "bom.html", "members.html"]);
 
 const { profile } = await requirePage();
 
-document.getElementById("hello").textContent = `歡迎，${profile.name}（${ROLES[profile.role] || profile.role}）`;
-document.getElementById("tiles").innerHTML = PAGES
-  .filter(p => p.file !== "home.html" && (!p.roles || p.roles.includes(profile.role)))
-  .map(p => `<a class="tile" href="${p.file}">${esc(p.label)}</a>`).join("");
+const roleLabel = ROLES[profile.role] || profile.role;
+document.getElementById("hello").textContent = `歡迎，${profile.name || "使用者"}`;
+document.getElementById("roleBadge").textContent = roleLabel;
+
+const now = new Date();
+const weekDays = ["日", "一", "二", "三", "四", "五", "六"];
+document.getElementById("todayText").textContent =
+  `今天是 ${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()}（週${weekDays[now.getDay()]}）｜請選擇下方功能開始作業`;
+
+const allowedPages = PAGES.filter(
+  p => p.file !== "home.html" && (!p.roles || p.roles.includes(profile.role))
+);
+
+function renderTileGroup(containerId, pages) {
+  const el = document.getElementById(containerId);
+  if (!pages.length) {
+    el.innerHTML = '<p class="hero-sub">目前角色在此分類下沒有可用功能。</p>';
+    return;
+  }
+  el.innerHTML = pages.map(p => `
+    <a class="tile" href="${esc(p.file)}">
+      <div>
+        <div class="tile-title">${esc(p.label)}</div>
+        <div class="tile-desc">${esc(DESC_MAP[p.file] || "進入功能模組")}</div>
+      </div>
+      <div class="tile-go">前往操作 →</div>
+    </a>
+  `).join("");
+}
+
+renderTileGroup("masterTiles", allowedPages.filter(p => MASTER_FILES.has(p.file)));
+renderTileGroup("opsTiles", allowedPages.filter(p => !MASTER_FILES.has(p.file)));
+
+async function safeCount(col) {
+  try {
+    return await listData(col);
+  } catch (_) {
+    return null;
+  }
+}
+
+const [prods, recvs, wos] = await Promise.all([
+  safeCount("products"),
+  safeCount("receiving"),
+  safeCount("workorders")
+]);
+
+if (Array.isArray(prods)) {
+  const lowCount = prods.filter(p => Number(p.stock || 0) < Number(p.safety || 0)).length;
+  document.getElementById("kpiProducts").textContent = `${prods.length} 項`;
+  document.getElementById("kpiLowStock").textContent = `${lowCount} 項`;
+}
+if (Array.isArray(recvs)) {
+  document.getElementById("kpiReceiving").textContent = `${recvs.length} 筆`;
+}
+if (Array.isArray(wos)) {
+  document.getElementById("kpiWorkorders").textContent = `${wos.length} 張`;
+}
 </script>
 </body>
 </html>
