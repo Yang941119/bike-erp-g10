@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>未出貨訂單報表｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<!--
+=====================================================================
+  未出貨訂單報表（unshipped-orders.html）
+  ---------------------------------------------------------------
+  資料來源：orders（status === "pending"）為主；若 orders 尚無資料，
+            可一併檢視 shipments（status === "draft"）待確認出貨單
+  功能：交期狀態標示（已逾期 / 3日內到期 / 正常）、庫存與缺料比對、
+        客戶與交期篩選、列印報表、匯出 CSV 明細
+  權限：admin、sales、warehouse、production 可檢視
+=====================================================================
+-->
+<style>
+  td.num, th.num { text-align: right; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-card span { display: block; font-size: 14px; color: #5B6475; }
+  .kpi-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 2px; }
+  .kpi-card.warn b { color: var(--warn); }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .tools > div { min-width: 170px; }
+  .tools label.check { display: flex; gap: 6px; align-items: center; font-weight: 400; margin: 0 0 8px; }
+  .tools label.check input { width: auto; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .urg-over { background: var(--warnbg); color: var(--warn); font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+  .urg-soon { background: #FFF3C4; color: #7A5B00; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+  .urg-ok   { background: var(--mint); color: var(--teal); font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+  tr.overdue td { background: #FFF7F4; }
+  .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-group button { margin-top: 0; }
+  @media print {
+    body { background: #fff; }
+    .no-print, #appHeader button { display: none !important; }
+    .card { box-shadow: none; border: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <!-- ===== 報表摘要卡片 ===== -->
+  <section class="kpi-grid">
+    <div class="kpi-card">
+      <span>未出貨單據數</span>
+      <b id="kpiOrders">0 筆</b>
+    </div>
+    <div class="kpi-card warn">
+      <span>已逾期／3日內交期</span>
+      <b id="kpiUrgent">0 筆</b>
+    </div>
+    <div class="kpi-card">
+      <span>未出貨總數量</span>
+      <b id="kpiQty">0</b>
+    </div>
+    <div class="kpi-card">
+      <span>未出貨含稅金額</span>
+      <b id="kpiAmount">NT$ 0</b>
+    </div>
+  </section>
+
+  <!-- ===== 篩選與匯出工具列 ===== -->
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <h2 style="margin:0;">未出貨訂單報表</h2>
+        <p id="sourceNote" class="muted" style="margin:4px 0 0;">資料來源載入中...</p>
+      </div>
+      <div class="btn-group no-print">
+        <button id="btnPrint" class="secondary" type="button">列印報表</button>
+        <button id="btnCsv" type="button">匯出 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools" style="margin-top:14px;">
+      <div>
+        <label for="qCustomer">客戶篩選</label>
+        <select id="qCustomer"><option value="">全部客戶</option></select>
+      </div>
+      <div>
+        <label for="qUrgency">交期急迫度</label>
+        <select id="qUrgency">
+          <option value="">全部</option>
+          <option value="over">已逾期</option>
+          <option value="soon">3 日內到期</option>
+          <option value="ok">交期正常</option>
+        </select>
+      </div>
+      <div style="flex:1;">
+        <label for="qText">搜尋（單號、客戶、料號、品名）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div>
+        <label class="check"><input type="checkbox" id="qShortOnly">只看庫存不足</label>
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+
+    <!-- 單據彙總表 -->
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>單據編號</th>
+            <th>來源</th>
+            <th>客戶名稱</th>
+            <th>接單／開單日</th>
+            <th>預計交期</th>
+            <th>交期狀態</th>
+            <th class="num">未出數量</th>
+            <th class="num">含稅金額</th>
+            <th>庫存檢核</th>
+            <th class="no-print">操作</th>
+          </tr>
+        </thead>
+        <tbody id="orderList"></tbody>
+      </table>
+    </div>
+    <div id="msg" class="msg"></div>
+  </section>
+
+  <!-- ===== 逐筆品項未出貨明細表 ===== -->
+  <section class="card">
+    <h2>未出貨品項明細（含庫存缺口）</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>單據編號</th>
+            <th>客戶名稱</th>
+            <th>預計交期</th>
+            <th>料號</th>
+            <th>品名</th>
+            <th>規格</th>
+            <th class="num">待出數量</th>
+            <th class="num">現有庫存</th>
+            <th class="num">缺口數量</th>
+            <th class="num">未稅小計</th>
+          </tr>
+        </thead>
+        <tbody id="itemList"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<script type="module">
+import { requirePage, listData, esc, errorText } from "./common.js";
+
+let products = [];
+let reportRows = [];
+const $ = id => document.getElementById(id);
+
+async function safeList(col, sortField) {
+  try {
+    return await listData(col, sortField);
+  } catch (_) {
+    try {
+      return await listData(col);
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+function getUrgency(dueDateStr) {
+  if (!dueDateStr) return { key: "ok", text: "未設定", cls: "urg-ok", overdue: false };
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const due = new Date(`${dueDateStr}T00:00:00`);
+  if (Number.isNaN(due.getTime())) return { key: "ok", text: dueDateStr, cls: "urg-ok", overdue: false };
+
+  const diffDays = Math.round((due.getTime() - today.getTime()) / 86400000);
+  if (diffDays < 0) return { key: "over", text: `已逾期 ${Math.abs(diffDays)} 天`, cls: "urg-over", overdue: true };
+  if (diffDays <= 3) return { key: "soon", text: diffDays === 0 ? "今日到期" : `${diffDays} 日內到期`, cls: "urg-soon", overdue: false };
+  return { key: "ok", text: `剩 ${diffDays} 天`, cls: "urg-ok", overdue: false };
+}
+
+function normalizeRecords(orders, drafts) {
+  const fromOrders = (orders || [])
+    .filter(o => o.status === "pending")
+    .map(o => ({
+      docNo: o.orderNo || o.id,
+      sourceType: "客戶訂單",
+      customerCode: o.customerCode || "",
+      customerName: o.customerName || "",
+      customerPhone: o.customerPhone || "",
+      orderDate: o.orderDate || "",
+      dueDate: o.deliveryDate || "",
+      totalQty: Number(o.totalQty || 0),
+      grandTotal: Number(o.grandTotal || 0),
+      note: o.note || "",
+      items: (o.items || []).map(i => ({
+        code: i.code || "",
+        name: i.name || "",
+        spec: i.spec || "",
+        unit: i.unit || "個",
+        qty: Number(i.qty || 0),
+        unitPrice: Number(i.unitPrice || 0),
+        subTotal: Number(i.subTotal || 0)
+      }))
+    }));
+
+  if (fromOrders.length > 0) {
+    $("sourceNote").textContent = "目前顯示 orders 集合中狀態為「待出貨」的訂單";
+    return fromOrders;
+  }
+
+  const fromDrafts = (drafts || [])
+    .filter(s => s.status === "draft")
+    .map(s => ({
+      docNo: s.shipNo || s.id,
+      sourceType: "出貨草稿",
+      customerCode: s.customerCode || "",
+      customerName: s.customerName || "",
+      customerPhone: s.customerPhone || "",
+      orderDate: s.shipDate || "",
+      dueDate: s.shipDate || "",
+      totalQty: Number(s.totalShipQty || 0),
+      grandTotal: Number(s.grandTotal || 0),
+      note: s.note || "",
+      items: (s.items || []).map(i => ({
+        code: i.code || "",
+        name: i.name || "",
+        spec: i.spec || "",
+        unit: i.unit || "個",
+        qty: Number(i.shipQty || 0),
+        unitPrice: Number(i.unitPrice || 0),
+        subTotal: Number(i.subTotal || 0)
+      }))
+    }));
+
+  $("sourceNote").textContent = "目前 orders 無待出貨單據，已自動顯示 shipments 中「待確認」草稿單";
+  return fromDrafts;
+}
+
+function getStock(code) {
+  const p = products.find(x => (x.code || x.id) === code);
+  return p ? Number(p.stock || 0) : 0;
+}
+
+function enrichRow(r) {
+  const urg = getUrgency(r.dueDate);
+  const enrichedItems = (r.items || []).map(i => {
+    const stock = getStock(i.code);
+    const gap = Math.max(0, Number(i.qty || 0) - stock);
+    return { ...i, stock, gap };
+  });
+  const hasShortage = enrichedItems.some(i => i.gap > 0);
+  return { ...r, urg, enrichedItems, hasShortage };
+}
+
+function renderCustomerFilter(allEnriched) {
+  const cur = $("qCustomer").value;
+  const names = [...new Set(allEnriched.map(r => r.customerName).filter(Boolean))];
+  $("qCustomer").innerHTML = '<option value="">全部客戶</option>' +
+    names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  if (cur && names.includes(cur)) $("qCustomer").value = cur;
+}
+
+function getFiltered() {
+  const cust = $("qCustomer").value;
+  const urgKey = $("qUrgency").value;
+  const text = $("qText").value.trim().toLowerCase();
+  const shortOnly = $("qShortOnly").checked;
+
+  return reportRows
+    .map(enrichRow)
+    .filter(r => {
+      const itemStr = r.enrichedItems.map(i => `${i.code} ${i.name} ${i.spec}`).join(" ");
+      const matchCust = !cust || r.customerName === cust;
+      const matchUrg = !urgKey || r.urg.key === urgKey;
+      const matchShort = !shortOnly || r.hasShortage;
+      const matchText = !text || [r.docNo, r.customerName, r.customerCode, r.note, itemStr]
+        .join(" ").toLowerCase().includes(text);
+      return matchCust && matchUrg && matchShort && matchText;
+    })
+    .sort((a, b) => String(a.dueDate || "9999-99-99").localeCompare(String(b.dueDate || "9999-99-99")));
+}
+
+function renderAll() {
+  const allEnriched = reportRows.map(enrichRow);
+  renderCustomerFilter(allEnriched);
+
+  const rows = getFiltered();
+  const urgentCount = rows.filter(r => r.urg.key === "over" || r.urg.key === "soon").length;
+  const totalQty = rows.reduce((s, r) => s + Number(r.totalQty || 0), 0);
+  const totalAmt = rows.reduce((s, r) => s + Number(r.grandTotal || 0), 0);
+
+  $("kpiOrders").textContent = `${rows.length} 筆`;
+  $("kpiUrgent").textContent = `${urgentCount} 筆`;
+  $("kpiQty").textContent = totalQty.toLocaleString();
+  $("kpiAmount").textContent = `NT$ ${totalAmt.toLocaleString()}`;
+  $("count").textContent = `共 ${rows.length} 筆未出貨單據`;
+
+  $("orderList").innerHTML = rows.map(r => `
+    <tr class="${r.urg.overdue ? "overdue" : ""}">
+      <td><b>${esc(r.docNo)}</b></td>
+      <td>${esc(r.sourceType)}</td>
+      <td>${esc(r.customerName || "—")}</td>
+      <td>${esc(r.orderDate || "—")}</td>
+      <td>${esc(r.dueDate || "—")}</td>
+      <td><span class="${r.urg.cls}">${esc(r.urg.text)}</span></td>
+      <td class="num">${Number(r.totalQty || 0).toLocaleString()}</td>
+      <td class="num">NT$ ${Number(r.grandTotal || 0).toLocaleString()}</td>
+      <td>${r.hasShortage ? '<span class="urg-over">有缺口</span>' : '<span class="urg-ok">庫存足</span>'}</td>
+      <td class="no-print">
+        <button class="small secondary" data-detail="${esc(r.docNo)}">明細</button>
+        <a class="btn small" href="shipments.html" style="margin-top:0;">去出貨</a>
+      </td>
+    </tr>
+  `).join("") || '<tr><td colspan="10">目前沒有符合條件的未出貨單據</td></tr>';
+
+  document.querySelectorAll("[data-detail]").forEach(btn => {
+    btn.onclick = () => {
+      const r = rows.find(x => x.docNo === btn.dataset.detail);
+      if (!r) return;
+      const lines = r.enrichedItems.map((i, idx) =>
+        `${idx + 1}. [${i.code}] ${i.name}｜待出:${i.qty} ${i.unit}｜庫存:${i.stock}｜缺口:${i.gap}`
+      ).join("\n");
+      alert(
+        `【未出貨單據明細】${r.docNo}\n` +
+        `客戶：${r.customerCode} ${r.customerName}（${r.customerPhone || "無電話"}）\n` +
+        `預計交期：${r.dueDate || "—"}（${r.urg.text}）\n` +
+        `----------------------------------------\n` +
+        `${lines}\n` +
+        `----------------------------------------\n` +
+        `含稅金額：NT$ ${Number(r.grandTotal || 0).toLocaleString()}\n` +
+        `備註：${r.note || "無"}`
+      );
+    };
+  });
+
+  const flatItems = [];
+  rows.forEach(r => {
+    r.enrichedItems.forEach(i => {
+      flatItems.push({ r, i });
+    });
+  });
+
+  $("itemList").innerHTML = flatItems.map(({ r, i }) => `
+    <tr class="${i.gap > 0 ? "overdue" : ""}">
+      <td><b>${esc(r.docNo)}</b></td>
+      <td>${esc(r.customerName || "—")}</td>
+      <td>${esc(r.dueDate || "—")}</td>
+      <td>${esc(i.code)}</td>
+      <td>${esc(i.name)}</td>
+      <td>${esc(i.spec)}</td>
+      <td class="num">${Number(i.qty || 0).toLocaleString()} ${esc(i.unit)}</td>
+      <td class="num">${Number(i.stock || 0).toLocaleString()}</td>
+      <td class="num">${i.gap > 0 ? `<span class="urg-over">${i.gap.toLocaleString()}</span>` : "0"}</td>
+      <td class="num">NT$ ${Number(i.subTotal || 0).toLocaleString()}</td>
+    </tr>
+  `).join("") || '<tr><td colspan="10">目前沒有未出貨品項明細</td></tr>';
+}
+
+["qCustomer", "qUrgency", "qShortOnly"].forEach(id => $(id).onchange = renderAll);
+$("qText").oninput = renderAll;
+$("btnPrint").onclick = () => window.print();
+
+$("btnCsv").onclick = () => {
+  const head = ["單據編號", "來源", "客戶編號", "客戶名稱", "預計交期", "交期狀態", "料號", "品名", "規格", "待出數量", "現有庫存", "缺口數量", "未稅小計"];
+  const rows = [];
+  getFiltered().forEach(r => {
+    r.enrichedItems.forEach(i => {
+      rows.push([
+        r.docNo, r.sourceType, r.customerCode, r.customerName, r.dueDate,
+        r.urg.text, i.code, i.name, i.spec, i.qty, i.stock, i.gap, i.subTotal
+      ]);
+    });
+  });
+  const csv = [head, ...rows].map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `未出貨訂單報表_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+async function loadReport() {
+  try {
+    const [prods, orders, drafts] = await Promise.all([
+      safeList("products", "code"),
+      safeList("orders", "orderNo"),
+      safeList("shipments", "shipNo")
+    ]);
+    products = prods;
+    reportRows = normalizeRecords(orders, drafts);
+    renderAll();
+  } catch (err) {
+    showMsg("msg", errorText(err), "err");
+  }
+}
+
+try {
+  await requirePage({ roles: ["admin", "sales", "warehouse", "production"] });
+  await loadReport();
+} catch (err) {
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(errorText(err))}</p></div>`;
+}
+</script>
+</body>
+</html>
