@@ -5,18 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>成本差異表｜自行車零件廠 ERP</title>
 <link rel="stylesheet" href="style.css">
-<!--
-=====================================================================
-  成本差異表（cost-variance.html）
-  ---------------------------------------------------------------
-  資料來源：products（stdCost 標準成本）、workorders（totalMatCost 預計材料成本）、
-            boms（totalCost BOM標準材料成本）、receiving（已過帳驗收單價與金額）
-  差異定義：差異金額 = 實際／預估成本 - 標準成本
-            正值（> 0）：不利差異（超支／成本較高）
-            負值（< 0）：有利差異（節省／成本較低）
-  權限：admin、production 可檢視
-=====================================================================
--->
 <style>
   td.num, th.num { text-align: right; }
   .kpi-grid {
@@ -63,7 +51,6 @@
 <header id="appHeader"></header>
 <main>
 
-  <!-- ===== 成本差異摘要卡片 ===== -->
   <section class="kpi-grid">
     <div class="kpi-card">
       <span>比對項目數</span>
@@ -83,7 +70,6 @@
     </div>
   </section>
 
-  <!-- ===== 篩選與匯出工具列 ===== -->
   <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
       <div>
@@ -155,6 +141,12 @@ import { requirePage, listData, esc, errorText } from "./common.js";
 let allRows = [];
 const $ = id => document.getElementById(id);
 
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
 async function safeList(col, sortField) {
   try {
     return await listData(col, sortField);
@@ -196,7 +188,6 @@ function buildVarianceRows(products, boms, workorders, receiving) {
 
   const rows = [];
 
-  // 1. 工單材料差異：工單預計材料成本 vs 產品主檔標準成本 * 計畫數量
   (workorders || [])
     .filter(w => w.status !== "cancelled")
     .forEach(w => {
@@ -208,15 +199,16 @@ function buildVarianceRows(products, boms, workorders, receiving) {
       const actTotal = Math.round(Number(w.totalMatCost || 0) * 100) / 100;
       const diff = Math.round((actTotal - stdTotal) * 100) / 100;
       const info = classify(diff);
-      const shortCount = (w.materials || []).filter(m => Number(m.shortage || 0) > 0).length;
+      const shortCount = (Array.isArray(w.materials) ? w.materials : [])
+        .filter(m => Number(m.shortage || 0) > 0).length;
 
       rows.push({
         sourceType: "工單材料",
-        refNo: w.woNo || w.id,
+        refNo: w.woNo || w.id || "—",
         code,
-        name: w.productName || (prod ? prod.name : ""),
+        name: w.productName || (prod ? prod.name : "") || "",
         qty,
-        unit: w.productUnit || (prod ? prod.unit : "個"),
+        unit: w.productUnit || (prod ? prod.unit : "個") || "個",
         stdCost: stdTotal,
         actCost: actTotal,
         diff,
@@ -225,4 +217,12 @@ function buildVarianceRows(products, boms, workorders, receiving) {
       });
     });
 
-  // 2
+  (receiving || [])
+    .filter(r => r.status === "posted")
+    .forEach(r => {
+      const grnNo = r.grnNo || r.id || "—";
+      (Array.isArray(r.items) ? r.items : []).forEach(item => {
+        const code = item.code || "";
+        const prod = prodMap.get(code);
+        const accQty = Number(item.acceptedQty || 0);
+        const
