@@ -32,12 +32,11 @@ export const PAGES = [
   { file: "customers.html", label: "客戶主檔", roles: null },
   { file: "products.html",  label: "產品主檔", roles: ["admin", "production"] },
   { file: "bom.html", label: "BOM 物料清單", roles: ["admin", "production"] },
-  //{ file: "orders.html", label: "接單", roles: ["admin", "sales"] },
   { file: "receiving.html", label: "進貨驗收", roles: ["admin", "production"] },
   { file: "workorders.html", label: "工單管理", roles: ["admin", "production"] },
   { file: "shipments.html", label: "出貨管理", roles: ["admin", "sales", "warehouse"] },
   { file: "unshipped-orders.html", label: "未出貨訂單報表", roles: ["admin", "sales", "warehouse", "production"] },
- 
+  { file: "stock-alerts.html", label: "庫存警示與補貨", roles: ["admin", "production", "warehouse"] },
   { file: "members.html",   label: "會員管理", roles: ["admin"] }
 ];
 
