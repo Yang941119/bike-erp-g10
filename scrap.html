@@ -219,4 +219,458 @@
 <script type="module">
 import {
   requirePage, setData, listData, deleteData,
-  showMsg, esc, errorText, has
+  showMsg, esc, errorText, hasRole, currentUser
+} from "./common.js";
+
+const $ = id => document.getElementById(id);
+let products = [];
+let workorders = [];
+let scraps = [];
+let editingNo = null;
+
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
+async function safeList(col, sortField) {
+  try {
+    const res = sortField ? await listData(col, sortField) : await listData(col);
+    return Array.isArray(res) ? res : [];
+  } catch (_) {
+    try {
+      const res = await listData(col);
+      return Array.isArray(res) ? res : [];
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function genScrapNo() {
+  const d = todayStr().replace(/-/g, "");
+  const rand = String(Math.floor(Math.random() * 900) + 100);
+  return `SC-${d}-${rand}`;
+}
+
+function getProduct(code) {
+  return products.find(p => (p.code || p.id) === code) || null;
+}
+
+function renderSelects() {
+  const curProd = $("fProduct").value;
+  $("fProduct").innerHTML = '<option value="">-- 請選擇料號 --</option>' +
+    products.map(p => {
+      const code = p.code || p.id;
+      return `<option value="${esc(code)}">${esc(code)}｜${esc(p.name || "")}（庫存 ${Number(p.stock || 0)}）</option>`;
+    }).join("");
+  if (curProd) $("fProduct").value = curProd;
+
+  const curWo = $("fWoPick").value;
+  $("fWoPick").innerHTML = '<option value="">-- 選擇工單 --</option>' +
+    workorders
+      .filter(w => w.status !== "cancelled")
+      .map(w => {
+        const no = w.woNo || w.id;
+        return `<option value="${esc(no)}">${esc(no)}｜${esc(w.productCode || "")} ${esc(w.productName || "")}</option>`;
+      }).join("");
+  if (curWo) $("fWoPick").value = curWo;
+}
+
+function syncRefTypeUI() {
+  const isWo = $("fRefType").value === "工單";
+  $("wrapWoPick").classList.toggle("hidden", !isWo);
+}
+
+function updatePreview() {
+  const code = $("fProduct").value;
+  const p = getProduct(code);
+  const qty = Math.max(0, Number($("fQty").value || 0));
+  const unitCost = Math.max(0, Number($("fUnitCost").value || 0));
+  const amt = Math.round(qty * unitCost * 100) / 100;
+
+  if (!p) {
+    $("curStock").textContent = "—";
+    $("afterStock").textContent = "—";
+    $("afterStock").className = "";
+  } else {
+    const cur = Number(p.stock || 0);
+    const after = cur - qty;
+    const unit = p.unit || "個";
+    $("curStock").textContent = `${cur.toLocaleString()} ${unit}`;
+    $("afterStock").textContent = `${after.toLocaleString()} ${unit}${after < 0 ? "（庫存不足）" : ""}`;
+    $("afterStock").className = after < 0 ? "stock-warn" : "";
+  }
+  $("estAmount").textContent = amt.toLocaleString();
+}
+
+function resetForm() {
+  editingNo = null;
+  $("formTitle").textContent = "建立／修改報廢單";
+  $("editBadge").classList.add("hidden");
+  $("fScrapNo").disabled = false;
+  $("fScrapNo").value = genScrapNo();
+  $("fDate").value = todayStr();
+  $("fProduct").value = "";
+  $("fReason").value = "加工不良";
+  $("fQty").value = 1;
+  $("fUnitCost").value = 0;
+  $("fRefType").value = "庫存盤點";
+  $("fWoPick").value = "";
+  $("fRefNo").value = "";
+  $("fDept").value = "";
+  $("fRemark").value = "";
+  syncRefTypeUI();
+  updatePreview();
+}
+
+function startEditDraft(no) {
+  const s = scraps.find(x => (x.scrapNo || x.id) === no);
+  if (!s || s.status !== "draft") return;
+  editingNo = no;
+  $("formTitle").textContent = `修改報廢草稿：${no}`;
+  $("editBadge").classList.remove("hidden");
+  $("fScrapNo").value = no;
+  $("fScrapNo").disabled = true;
+  $("fDate").value = s.date || todayStr();
+  $("fProduct").value = s.productCode || "";
+  $("fReason").value = s.reason || "加工不良";
+  $("fQty").value = Number(s.qty || 1);
+  $("fUnitCost").value = Number(s.unitCost || 0);
+  $("fRefType").value = s.refType || "庫存盤點";
+  $("fRefNo").value = s.refNo || "";
+  $("fDept").value = s.dept || "";
+  $("fRemark").value = s.remark || "";
+  syncRefTypeUI();
+  if ($("fRefType").value === "工單" && s.refNo) $("fWoPick").value = s.refNo;
+  updatePreview();
+  $("formMsg").className = "msg";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+async function adjustStock(code, deltaQty) {
+  const p = getProduct(code);
+  if (!p) throw new Error(`找不到產品主檔 ${code}`);
+  const cur = Number(p.stock || 0);
+  const next = cur + Number(deltaQty || 0);
+  if (next < 0) {
+    throw new Error(`產品 ${code} 庫存不足（現有 ${cur}，欲扣減 ${Math.abs(deltaQty)}）`);
+  }
+  await setData("products", code, { ...p, stock: next });
+  p.stock = next;
+}
+
+async function saveScrap(targetStatus) {
+  const scrapNo = $("fScrapNo").value.trim();
+  const date = $("fDate").value;
+  const code = $("fProduct").value;
+  const p = getProduct(code);
+  const reason = $("fReason").value;
+  const qty = Number($("fQty").value || 0);
+  const unitCost = Math.max(0, Number($("fUnitCost").value || 0));
+  const refType = $("fRefType").value;
+  const refNo = $("fRefNo").value.trim();
+  const dept = $("fDept").value.trim();
+  const remark = $("fRemark").value.trim();
+
+  if (!scrapNo || !date || !code || !p) {
+    return showMsg("formMsg", "報廢單號、日期與報廢料號為必填", "err");
+  }
+  if (!(qty > 0)) {
+    return showMsg("formMsg", "報廢數量必須大於 0", "err");
+  }
+
+  const prev = editingNo ? scraps.find(s => (s.scrapNo || s.id) === editingNo) : null;
+  if (prev && prev.status === "posted") {
+    return showMsg("formMsg", "已過帳報廢單不可直接修改，請先作廢", "err");
+  }
+
+  const amount = Math.round(qty * unitCost * 100) / 100;
+
+  try {
+    $("btnSaveDraft").disabled = true;
+    $("btnSavePost").disabled = true;
+
+    if (targetStatus === "posted") {
+      await adjustStock(code, -qty);
+    }
+
+    await setData("scrap_orders", scrapNo, {
+      scrapNo,
+      date,
+      productCode: code,
+      productName: p.name || "",
+      unit: p.unit || "個",
+      reason,
+      qty,
+      unitCost,
+      amount,
+      refType,
+      refNo,
+      dept,
+      remark,
+      status: targetStatus,
+      operator: currentUser?.email || "",
+      postedAt: targetStatus === "posted" ? new Date().toISOString() : ""
+    });
+
+    showMsg(
+      "formMsg",
+      targetStatus === "posted"
+        ? `報廢單 ${scrapNo} 已過帳並扣減 ${code} 庫存 ${qty}`
+        : `報廢單 ${scrapNo} 已儲存為草稿`,
+      "ok"
+    );
+    await loadAll();
+    resetForm();
+  } catch (err) {
+    showMsg("formMsg", formatErr(err), "err");
+  } finally {
+    $("btnSaveDraft").disabled = false;
+    $("btnSavePost").disabled = false;
+  }
+}
+
+function getFiltered() {
+  const text = $("qText").value.trim().toLowerCase();
+  const reason = $("qReason").value;
+  const st = $("qStatus").value;
+  const from = $("qDateFrom").value;
+  const to = $("qDateTo").value;
+  const sort = $("qSort").value;
+
+  const list = scraps.filter(s => {
+    if (reason && s.reason !== reason) return false;
+    if (st && s.status !== st) return false;
+    if (from && String(s.date || "") < from) return false;
+    if (to && String(s.date || "") > to) return false;
+    if (!text) return true;
+    return [
+      s.scrapNo || s.id, s.date, s.productCode, s.productName,
+      s.reason, s.refType, s.refNo, s.dept, s.remark
+    ].join(" ").toLowerCase().includes(text);
+  });
+
+  if (sort === "amountDesc") {
+    list.sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+  } else if (sort === "noDesc") {
+    list.sort((a, b) => String(b.scrapNo || b.id).localeCompare(String(a.scrapNo || a.id)));
+  } else {
+    list.sort((a, b) =>
+      String(b.date || "").localeCompare(String(a.date || "")) ||
+      String(b.scrapNo || b.id).localeCompare(String(a.scrapNo || a.id))
+    );
+  }
+  return list;
+}
+
+function renderKpi(filteredList) {
+  const posted = filteredList.filter(s => s.status === "posted");
+  const draft = filteredList.filter(s => s.status === "draft");
+  const postedAmt = posted.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+
+  const reasonMap = new Map();
+  posted.forEach(s => {
+    const r = s.reason || "其他";
+    reasonMap.set(r, (reasonMap.get(r) || 0) + Number(s.amount || 0));
+  });
+  let topReason = "—";
+  let maxAmt = 0;
+  reasonMap.forEach((v, k) => {
+    if (v > maxAmt) { maxAmt = v; topReason = k; }
+  });
+
+  $("kpiCount").textContent = `${filteredList.length} 筆`;
+  $("kpiPostedAmt").textContent = `NT$ ${Math.round(postedAmt).toLocaleString()}`;
+  $("kpiDraftCount").textContent = `${draft.length} 筆`;
+  $("kpiTopReason").textContent = topReason;
+}
+
+function renderList() {
+  const list = getFiltered();
+  const isAdmin = hasRole("admin");
+  renderKpi(list);
+  $("count").textContent = `共 ${list.length} 筆報廢紀錄`;
+
+  $("list").innerHTML = list.map(s => {
+    const no = s.scrapNo || s.id;
+    const st = s.status || "draft";
+    const badge = st === "posted"
+      ? '<span class="st-posted">已過帳</span>'
+      : (st === "void" ? '<span class="st-void">已作廢</span>' : '<span class="st-draft">待審核</span>');
+
+    return `<tr>
+      <td><b>${esc(no)}</b></td>
+      <td>${esc(s.date || "")}</td>
+      <td>${esc(s.productCode || "")}｜${esc(s.productName || "")}</td>
+      <td>${esc(s.reason || "")}</td>
+      <td>${esc(s.refType || "")}${s.refNo ? `<span class="sub-note">${esc(s.refNo)}</span>` : ""}</td>
+      <td class="num">${Number(s.qty || 0).toLocaleString()} ${esc(s.unit || "個")}</td>
+      <td class="num">NT$ ${Number(s.amount || 0).toLocaleString()}</td>
+      <td>${badge}</td>
+      <td class="btn-row no-print">
+        <button class="small secondary" data-view="${esc(no)}">明細</button>
+        ${st === "draft" ? `<button class="small secondary" data-edit="${esc(no)}">修改</button>` : ""}
+        ${st === "draft" ? `<button class="small" data-post="${esc(no)}">過帳</button>` : ""}
+        ${st === "draft" && isAdmin ? `<button class="small danger" data-del="${esc(no)}">刪除</button>` : ""}
+        ${st === "posted" && isAdmin ? `<button class="small danger" data-void="${esc(no)}">作廢回沖</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="9">目前沒有符合的報廢紀錄</td></tr>';
+
+  document.querySelectorAll("[data-view]").forEach(btn => {
+    btn.onclick = () => {
+      const s = scraps.find(x => (x.scrapNo || x.id) === btn.dataset.view);
+      if (!s) return;
+      alert(
+        `【報廢單明細】${s.scrapNo || s.id}（${s.status || "draft"}）\n` +
+        `日期：${s.date || ""}｜料號：${s.productCode} ${s.productName || ""}\n` +
+        `原因：${s.reason || ""}｜數量：${s.qty} ${s.unit || "個"}｜金額：NT$ ${Number(s.amount || 0).toLocaleString()}\n` +
+        `來源：${s.refType || ""} ${s.refNo || ""}｜單位：${s.dept || "—"}\n` +
+        `說明：${s.remark || "無"}`
+      );
+    };
+  });
+
+  document.querySelectorAll("[data-edit]").forEach(btn => {
+    btn.onclick = () => startEditDraft(btn.dataset.edit);
+  });
+
+  document.querySelectorAll("[data-post]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.post;
+      const s = scraps.find(x => (x.scrapNo || x.id) === no);
+      if (!s || !confirm(`確定過帳報廢單 ${no} 並扣減庫存 ${s.qty}？`)) return;
+      try {
+        await adjustStock(s.productCode, -Number(s.qty || 0));
+        await setData("scrap_orders", no, {
+          ...s,
+          status: "posted",
+          postedAt: new Date().toISOString()
+        });
+        showMsg("listMsg", `報廢單 ${no} 已過帳`, "ok");
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", formatErr(err), "err");
+      }
+    };
+  });
+
+  document.querySelectorAll("[data-del]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.del;
+      if (!confirm(`確定刪除草稿報廢單 ${no}？`)) return;
+      try {
+        await deleteData("scrap_orders", no);
+        showMsg("listMsg", `已刪除草稿 ${no}`, "ok");
+        if (editingNo === no) resetForm();
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", formatErr(err), "err");
+      }
+    };
+  });
+
+  document.querySelectorAll("[data-void]").forEach(btn => {
+    btn.onclick = async () => {
+      const no = btn.dataset.void;
+      const s = scraps.find(x => (x.scrapNo || x.id) === no);
+      if (!s || !confirm(`確定作廢報廢單 ${no} 並回沖庫存 ${s.qty}？`)) return;
+      try {
+        await adjustStock(s.productCode, Number(s.qty || 0));
+        await setData("scrap_orders", no, {
+          ...s,
+          status: "void",
+          voidAt: new Date().toISOString()
+        });
+        showMsg("listMsg", `報廢單 ${no} 已作廢並回沖庫存`, "ok");
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", formatErr(err), "err");
+      }
+    };
+  });
+}
+
+async function loadAll() {
+  [products, workorders, scraps] = await Promise.all([
+    safeList("products", "code"),
+    safeList("workorders", "woNo"),
+    safeList("scrap_orders", "scrapNo")
+  ]);
+  $("syncNote").textContent = `已同步：產品 ${products.length} 筆、工單 ${workorders.length} 筆、報廢單 ${scraps.length} 筆`;
+  renderSelects();
+  renderList();
+  updatePreview();
+}
+
+$("fRefType").onchange = syncRefTypeUI;
+$("fWoPick").onchange = () => {
+  const no = $("fWoPick").value;
+  if (!no) return;
+  const w = workorders.find(x => (x.woNo || x.id) === no);
+  $("fRefNo").value = no;
+  if (w && w.productCode) {
+    $("fProduct").value = w.productCode;
+    const p = getProduct(w.productCode);
+    if (p) $("fUnitCost").value = Number(p.stdCost ?? p.cost ?? 0);
+    updatePreview();
+  }
+};
+$("fProduct").onchange = () => {
+  const p = getProduct($("fProduct").value);
+  if (p) $("fUnitCost").value = Number(p.stdCost ?? p.cost ?? 0);
+  updatePreview();
+};
+["fQty", "fUnitCost"].forEach(id => { $(id).oninput = updatePreview; });
+$("btnSaveDraft").onclick = () => saveScrap("draft");
+$("btnSavePost").onclick = () => saveScrap("posted");
+$("btnClear").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+$("btnReload").onclick = () => loadAll().catch(err => showMsg("listMsg", formatErr(err), "err"));
+$("btnPrint").onclick = () => window.print();
+$("qText").oninput = renderList;
+["qReason", "qStatus", "qDateFrom", "qDateTo", "qSort"].forEach(id => { $(id).onchange = renderList; });
+
+$("btnCsv").onclick = () => {
+  const head = ["報廢單號", "日期", "料號", "品名", "單位", "報廢數量", "單位成本", "報廢金額", "原因", "來源類型", "來源單號", "責任單位", "狀態", "說明"];
+  const data = getFiltered().map(s => [
+    s.scrapNo || s.id, s.date || "", s.productCode || "", s.productName || "",
+    s.unit || "個", Number(s.qty || 0), Number(s.unitCost || 0), Number(s.amount || 0),
+    s.reason || "", s.refType || "", s.refNo || "", s.dept || "", s.status || "draft", s.remark || ""
+  ]);
+  const csv = [head, ...data]
+    .map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `報廢紀錄_${todayStr()}.csv`;
+  a.click();
+};
+
+const guardTimer = setTimeout(() => {
+  if (document.body.classList.contains("loading")) {
+    document.body.classList.remove("loading");
+    document.querySelector("main").innerHTML =
+      '<div class="card"><h2>載入逾時</h2><p>尚未取得登入狀態，請先回到 <a href="index.html">登入頁</a> 登入後再開啟此頁面。</p></div>';
+  }
+}, 8000);
+
+try {
+  await requirePage({ roles: ["admin", "production", "warehouse"] });
+  clearTimeout(guardTimer);
+  await loadAll();
+  resetForm();
+} catch (err) {
+  clearTimeout(guardTimer);
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(formatErr(err))}</p></div>`;
+}
+</script>
+</body>
+</html>
