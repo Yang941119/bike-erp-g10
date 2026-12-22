@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>例外／警示資訊｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .head-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .tools > div { min-width: 155px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .sub-note { display: block; color: #5B6475; font-size: 12px; margin-top: 2px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn-row button, .btn-row a.btn { margin-top: 0; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-card span { display: block; font-size: 14px; color: #5B6475; }
+  .kpi-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 4px; }
+  .kpi-card.crit b { color: var(--warn); }
+  .sev-crit {
+    background: var(--warnbg); color: var(--warn);
+    font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block;
+  }
+  .sev-warn {
+    background: #FFF3C4; color: #7A5B00;
+    font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block;
+  }
+  tr.crit-row td { background: #FFF8F5; }
+  @media print {
+    body { background: #fff; }
+    .no-print, #appHeader button { display: none !important; }
+    .card { box-shadow: none; border: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <section class="kpi-grid">
+    <div class="kpi-card crit">
+      <span>嚴重警示</span>
+      <b id="kpiCrit">0 項</b>
+    </div>
+    <div class="kpi-card">
+      <span>一般警告</span>
+      <b id="kpiWarn">0 項</b>
+    </div>
+    <div class="kpi-card">
+      <span>庫存／缺料相關</span>
+      <b id="kpiStock">0 項</b>
+    </div>
+    <div class="kpi-card">
+      <span>單據／報廢例外</span>
+      <b id="kpiDoc">0 項</b>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head-bar">
+      <div>
+        <h2 style="margin:0;">例外／警示資訊中心</h2>
+        <p id="syncNote" class="muted" style="margin:4px 0 0;">正在彙整各模組例外與警示...</p>
+      </div>
+      <div class="btn-row no-print">
+        <button id="btnReload" class="secondary" type="button">重新掃描</button>
+        <button id="btnPrint" class="secondary" type="button">列印清單</button>
+        <button id="btnCsv" type="button">匯出 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools no-print" style="margin-top:12px;">
+      <div>
+        <label for="qSev">嚴重度</label>
+        <select id="qSev">
+          <option value="">全部</option>
+          <option value="crit">嚴重</option>
+          <option value="warn">警告</option>
+        </select>
+      </div>
+      <div>
+        <label for="qCat">例外類別</label>
+        <select id="qCat">
+          <option value="">全部類別</option>
+          <option value="庫存警示">庫存警示</option>
+          <option value="工單例外">工單例外</option>
+          <option value="驗收例外">驗收例外</option>
+          <option value="出貨例外">出貨例外</option>
+          <option value="報廢警示">報廢警示</option>
+        </select>
+      </div>
+      <div style="flex:1;">
+        <label for="qText">搜尋（單號、料號、摘要、建議動作）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>嚴重度</th>
+            <th>類別</th>
+            <th>對象／單號</th>
+            <th>警示摘要</th>
+            <th>參考日期</th>
+            <th>建議處理</th>
+            <th class="no-print">前往</th>
+          </tr>
+        </thead>
+        <tbody id="list">
+          <tr><td colspan="7">掃描中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="msg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import { requirePage, listData, esc, errorText } from "./common.js";
+
+const $ = id => document.getElementById(id);
+let alerts = [];
+
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
+async function safeList(col, sortField) {
+  try {
+    const res = sortField ? await listData(col, sortField) : await listData(col);
+    return { rows: Array.isArray(res) ? res : [], ok: true };
+  } catch (_) {
+    try {
+      const res = await listData(col);
+      return { rows: Array.isArray(res) ? res : [], ok: true };
+    } catch (err) {
+      return { rows: [], ok: false, reason: formatErr(err) };
+    }
+  }
+}
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function buildAlerts({ products, workorders, receiving, shipments, scraps }) {
+  const list = [];
+  const today = todayStr();
+
+  // 1. 產品庫存警示
+  products.forEach(p => {
+    const code = p.code || p.id || "";
+    const stock = Number(p.stock || 0);
+    const safety = Number(p.safety || 0);
+    if (safety > 0 && stock <= 0) {
+      list.push({
+        sev: "crit",
+        category: "庫存警示",
+        refNo: code,
+        summary: `${p.name || ""} 已缺貨（庫存 0，安全庫存 ${safety}）`,
+        date: today,
+        action: "立即安排進貨驗收或補料",
+        href: "stock-alerts.html",
+        linkLabel: "補貨建議"
+      });
+    } else if (safety > 0 && stock < safety) {
+      list.push({
+        sev: "warn",
+        category: "庫存警示",
+        refNo: code,
+        summary: `${p.name || ""} 低於安全庫存（現有 ${stock}／安全 ${safety}）`,
+        date: today,
+        action: "評估補貨數量與交期",
+        href: "stock-alerts.html",
+        linkLabel: "補貨建議"
+      });
+    }
+  });
+
+  // 2. 工單缺料／逾期例外
+  workorders
+    .filter(w => w.status !== "completed" && w.status !== "cancelled")
+    .forEach(w => {
+      const no = w.woNo || w.id || "";
+      const mats = Array.isArray(w.materials) ? w.materials : [];
+      const shortItems = mats.filter(m => Number(m.shortage || 0) > 0);
+      if (shortItems.length > 0) {
+        list.push({
+          sev: "crit",
+          category: "工單例外",
+          refNo: no,
+          summary: `工單 ${w.productCode || ""} 缺料 ${shortItems.length} 項`,
+          date: w.dueDate || w.planDate || "—",
+          action: "確認原料入庫後再排產",
+          href: "workorders.html",
+          linkLabel: "工單管理"
+        });
+      }
+      if (w.dueDate && String(w.dueDate) < today) {
+        list.push({
+          sev: "warn",
+          category: "工單例外",
+          refNo: no,
+          summary: `工單尚未完工且已逾預計交期（${w.dueDate}）`,
+          date: w.dueDate,
+          action: "協調產線趕工或通知業務",
+          href: "workorders.html",
+          linkLabel: "工單管理"
+        });
+      }
+    });
+
+  // 3. 進貨驗收拒收／待過帳例外
+  receiving
+    .filter(r => r.status !== "void" && r.status !== "cancelled")
+    .forEach(r => {
+      const no = r.grnNo || r.id || "";
+      const items = Array.isArray(r.items) ? r.items : [];
+      const rejQty = items.reduce((s, it) => s + Number(it.rejectedQty || 0), 0);
+      if (rejQty > 0) {
+        list.push({
+          sev: "warn",
+          category: "驗收例外",
+          refNo: no,
+          summary: `供應商 ${r.supplierName || r.supplierCode || ""} 驗收拒收 ${rejQty} 件`,
+          date: r.recvDate || r.date || "—",
+          action: "開立退貨／折讓或追蹤補件",
+          href: "receiving.html",
+          linkLabel: "進貨驗收"
+        });
+      }
+      if (r.status === "draft") {
+        list.push({
+          sev: "warn",
+          category: "驗收例外",
+          refNo: no,
+          summary: "驗收單仍為草稿，尚未過帳入庫",
+          date: r.recvDate || r.date || "—",
+          action: "核對檢驗結果並執行過帳",
+          href: "receiving.html",
+          linkLabel: "進貨驗收"
+        });
+      }
+    });
+
+  // 4. 出貨單草稿／作廢例外
+  shipments.forEach(s => {
+    const no = s.shipNo || s.id || "";
+    if (s.status === "draft") {
+      list.push({
+        sev: "warn",
+        category: "出貨例外",
+        refNo: no,
+        summary: `客戶 ${s.customerName || s.customerCode || ""} 出貨單待確認`,
+        date: s.shipDate || "—",
+        action: "確認庫存與出貨日期後過帳",
+        href: "shipments.html",
+        linkLabel: "出貨管理"
+      });
+    } else if (s.status === "void") {
+      list.push({
+        sev: "crit",
+        category: "出貨例外",
+        refNo: no,
+        summary: `客戶 ${s.customerName || s.customerCode || ""} 出貨單已作廢`,
+        date: s.shipDate || "—",
+        action: "確認是否需重新開立出貨單",
+        href: "shipments.html",
+        linkLabel: "出貨管理"
+      });
+    }
+  });
+
+  // 5. 報廢待審核／高金額警示
+  scraps
+    .filter(s => s.status !== "void")
+    .forEach(s => {
+      const no = s.scrapNo || s.id || "";
+      const amt = Number(s.amount || 0);
+      if (s.status === "draft") {
+        list.push({
+          sev: "warn",
+          category: "報廢警示",
+          refNo: no,
+          summary: `${s.productCode || ""} 報廢單待審核（${s.reason || ""}）`,
+          date: s.date || "—",
+          action: "主管覆核後決定是否扣庫存",
+          href: "scrap.html",
+          linkLabel: "報廢管理"
+        });
+      } else if (amt >= 10000) {
+        list.push({
+          sev: "crit",
+          category: "報廢警示",
+          refNo: no,
+          summary: `高金額已過帳報廢 NT$ ${amt.toLocaleString()}（${s.productCode || ""}）`,
+          date: s.date || "—",
+          action: "檢討製程不良或供應商品質",
+          href: "scrap.html",
+          linkLabel: "報廢管理"
+        });
+      }
+    });
+
+  return list.sort((a, b) => {
+    const rank = x => (x.sev === "crit" ? 0 : 1);
+    return rank(a) - rank(b) || String(b.date).localeCompare(String(a.date));
+  });
+}
+
+function getFiltered() {
+  const sev = $("qSev").value;
+  const cat = $("qCat").value;
+  const text = $("qText").value.trim().toLowerCase();
+
+  return alerts.filter(a => {
+    if (sev && a.sev !== sev) return false;
+    if (cat && a.category !== cat) return false;
+    if (!text) return true;
+    return [a.category, a.refNo, a.summary, a.date, a.action]
+      .join(" ").toLowerCase().includes(text);
+  });
+}
+
+function renderKpi() {
+  const crit = alerts.filter(a => a.sev === "crit").length;
+  const warn = alerts.filter(a => a.sev === "warn").length;
+  const stock = alerts.filter(a => a.category === "庫存警示" || a.category === "工單例外").length;
+  const doc = alerts.length - stock;
+
+  $("kpiCrit").textContent = `${crit} 項`;
+  $("kpiWarn").textContent = `${warn} 項`;
+  $("kpiStock").textContent = `${stock} 項`;
+  $("kpiDoc").textContent = `${doc} 項`;
+}
+
+function renderList() {
+  const rows = getFiltered();
+  $("count").textContent = `共 ${rows.length} 筆例外／警示`;
+
+  $("list").innerHTML = rows.map(a => `
+    <tr class="${a.sev === "crit" ? "crit-row" : ""}">
+      <td><span class="${a.sev === "crit" ? "sev-crit" : "sev-warn"}">${a.sev === "crit" ? "嚴重" : "警告"}</span></td>
+      <td>${esc(a.category)}</td>
+      <td><b>${esc(a.refNo || "—")}</b></td>
+      <td>${esc(a.summary)}</td>
+      <td>${esc(a.date || "—")}</td>
+      <td>${esc(a.action)}</td>
+      <td class="no-print"><a class="btn small secondary" href="${esc(a.href)}" style="margin-top:0;">${esc(a.linkLabel)}</a></td>
+    </tr>
+  `).join("") || '<tr><td colspan="7">目前沒有符合條件的例外或警示項目</td></tr>';
+}
+
+async function scanAll() {
+  $("syncNote").textContent = "正在掃描產品、工單、驗收、出貨與報廢資料...";
+  const [pRes, wRes, rRes, sRes, scRes] = await Promise.all([
+    safeList("products", "code"),
+    safeList("workorders", "woNo"),
+    safeList("receiving", "grnNo"),
+    safeList("shipments", "shipNo"),
+    safeList("scrap_orders", "scrapNo")
+  ]);
+
+  alerts = buildAlerts({
+    products: pRes.rows,
+    workorders: wRes.rows,
+    receiving: rRes.rows,
+    shipments: sRes.rows,
+    scraps: scRes.rows
+  });
+
+  const failed = [
+    !pRes.ok && "products",
+    !wRes.ok && "workorders",
+    !rRes.ok && "receiving",
+    !sRes.ok && "shipments",
+    !scRes.ok && "scrap_orders"
+  ].filter(Boolean);
+
+  $("syncNote").textContent = failed.length
+    ? `掃描完成（部分集合暫無法讀取：${failed.join("、")}）`
+    : `掃描完成：共偵測 ${alerts.length} 項例外／警示（${todayStr()}）`;
+
+  renderKpi();
+  renderList();
+}
+
+["qSev", "qCat"].forEach(id => { $(id).onchange = renderList; });
+$("qText").oninput = renderList;
+$("btnReload").onclick = () => scanAll().catch(err => {
+  const el = $("msg");
+  el.textContent = formatErr(err);
+  el.className = "msg err";
+});
+$("btnPrint").onclick = () => window.print();
+
+$("btnCsv").onclick = () => {
+  const head = ["嚴重度", "類別", "對象或單號", "警示摘要", "參考日期", "建議處理"];
+  const rows = getFiltered().map(a => [
+    a.sev === "crit" ? "嚴重" : "警告", a.category, a.refNo, a.summary, a.date, a.action
+  ]);
+  const csv = [head, ...rows]
+    .map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `例外警示清單_${todayStr()}.csv`;
+  a.click();
+};
+
+const guardTimer = setTimeout(() => {
+  if (document.body.classList.contains("loading")) {
+    document.body.classList.remove("loading");
+    document.querySelector("main").innerHTML =
+      '<div class="card"><h2>載入逾時</h2><p>尚未取得登入狀態，請先回到 <a href="index.html">登入頁</a> 登入後再開啟此頁面。</p></div>';
+  }
+}, 8000);
+
+try {
+  await requirePage({ roles: ["admin", "production", "warehouse", "sales"] });
+  clearTimeout(guardTimer);
+  await scanAll();
+} catch (err) {
+  clearTimeout(guardTimer);
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(formatErr(err))}</p></div>`;
+}
+</script>
+</body>
+</html>
