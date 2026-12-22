@@ -38,6 +38,7 @@ export const PAGES = [
   { file: "shipments.html", label: "出貨管理", roles: ["admin", "sales", "warehouse"] },
   { file: "unshipped-orders.html", label: "未出貨訂單報表", roles: ["admin", "sales", "warehouse", "production"] },
   { file: "scrap.html", label: "報廢管理", roles: ["admin", "production", "warehouse"] },
+  { file: "sampling.html", label: "抽樣紀錄", roles: ["admin", "production", "warehouse"] },
   { file: "stock-alerts.html", label: "庫存警示與補貨", roles: ["admin", "production", "warehouse"] },
   { file: "exceptions.html", label: "例外／警示中心", roles: ["admin", "production", "warehouse", "sales"] },
   { file: "members.html",   label: "會員管理", roles: ["admin"] }
