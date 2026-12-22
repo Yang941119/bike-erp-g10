@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>報廢管理｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  td.num, th.num { text-align: right; }
+  .head-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .tools > div { min-width: 150px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .sub-note { display: block; color: #5B6475; font-size: 12px; margin-top: 2px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn-row button { margin-top: 0; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-card span { display: block; font-size: 14px; color: #5B6475; }
+  .kpi-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 4px; }
+  .kpi-card.warn b { color: var(--warn); }
+  .st-posted { background: var(--mint); color: var(--teal); font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  .st-draft  { background: #FFF3C4; color: #7A5B00; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  .st-void   { background: #E5E7EB; color: #4B5563; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  .sum-preview {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--light);
+    border: 1px solid var(--line);
+    font-size: 14px;
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .stock-warn { color: var(--warn); font-weight: 700; }
+  @media print {
+    body { background: #fff; }
+    .no-print, #appHeader button { display: none !important; }
+    .card { box-shadow: none; border: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <section class="kpi-grid">
+    <div class="kpi-card">
+      <span>篩選後報廢單數</span>
+      <b id="kpiCount">0 筆</b>
+    </div>
+    <div class="kpi-card warn">
+      <span>已過帳報廢總額</span>
+      <b id="kpiPostedAmt">NT$ 0</b>
+    </div>
+    <div class="kpi-card">
+      <span>待審核筆數</span>
+      <b id="kpiDraftCount">0 筆</b>
+    </div>
+    <div class="kpi-card">
+      <span>最大報廢原因</span>
+      <b id="kpiTopReason">—</b>
+    </div>
+  </section>
+
+  <section class="card no-print">
+    <div class="head-bar">
+      <h2 id="formTitle" style="margin:0;">建立／修改報廢單</h2>
+      <span id="editBadge" class="st-draft hidden">編輯草稿中</span>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
+      <div><label for="fScrapNo">報廢單號 *</label><input id="fScrapNo" placeholder="例如 SC-20261222-001"></div>
+      <div><label for="fDate">報廢日期 *</label><input id="fDate" type="date"></div>
+      <div style="flex:2;">
+        <label for="fProduct">報廢料號／品名 *</label>
+        <select id="fProduct"></select>
+      </div>
+      <div>
+        <label for="fReason">報廢原因 *</label>
+        <select id="fReason">
+          <option value="加工不良">加工不良</option>
+          <option value="來料瑕疵">來料瑕疵</option>
+          <option value="碰撞變形">碰撞變形</option>
+          <option value="氧化／生鏽">氧化／生鏽</option>
+          <option value="超期呆滯">超期呆滯</option>
+          <option value="客製退件">客製退件</option>
+          <option value="其他">其他</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label for="fQty">報廢數量 *</label><input id="fQty" type="number" min="0.01" step="any" value="1"></div>
+      <div><label for="fUnitCost">單位成本 (NT$)</label><input id="fUnitCost" type="number" min="0" step="any" value="0"></div>
+      <div>
+        <label for="fRefType">來源單據類型</label>
+        <select id="fRefType">
+          <option value="庫存盤點">庫存盤點</option>
+          <option value="工單">工單</option>
+          <option value="進貨驗收">進貨驗收</option>
+          <option value="出貨退回">出貨退回</option>
+        </select>
+      </div>
+      <div id="wrapWoPick" class="hidden" style="flex:1.2;">
+        <label for="fWoPick">選擇關聯工單（自動帶入）</label>
+        <select id="fWoPick"><option value="">-- 選擇工單 --</option></select>
+      </div>
+      <div><label for="fRefNo">來源單號</label><input id="fRefNo" placeholder="例如 WO-001 或 GRN-001"></div>
+      <div><label for="fDept">責任單位／倉別</label><input id="fDept" placeholder="例如 CNC組 / 主倉"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fRemark">處置說明／不良描述</label><input id="fRemark" placeholder="選填，例如 螺牙崩牙、陽極色差"></div>
+    </div>
+
+    <div class="sum-preview">
+      <span>現有庫存：<b id="curStock">—</b></span>
+      <span>過帳後預估庫存：<b id="afterStock">—</b></span>
+      <span>預估報廢金額：NT$ <b id="estAmount">0</b></span>
+    </div>
+
+    <div class="btn-row" style="margin-top:14px;">
+      <button id="btnSaveDraft" class="secondary" type="button">儲存草稿</button>
+      <button id="btnSavePost" type="button">儲存並過帳扣庫存</button>
+      <button id="btnClear" class="secondary" type="button">清空重填</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <div class="head-bar">
+      <div>
+        <h2 style="margin:0;">報廢紀錄清單</h2>
+        <p id="syncNote" class="muted" style="margin:4px 0 0;">正在同步報廢、工單與產品庫存資料...</p>
+      </div>
+      <div class="btn-row no-print">
+        <button id="btnReload" class="secondary" type="button">重新整理</button>
+        <button id="btnPrint" class="secondary" type="button">列印報表</button>
+        <button id="btnCsv" class="secondary" type="button">匯出 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools no-print" style="margin-top:12px;">
+      <div style="flex:1.5;">
+        <label for="qText">搜尋（單號、料號、品名、來源單號、說明）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div>
+        <label for="qReason">報廢原因</label>
+        <select id="qReason">
+          <option value="">全部原因</option>
+          <option value="加工不良">加工不良</option>
+          <option value="來料瑕疵">來料瑕疵</option>
+          <option value="碰撞變形">碰撞變形</option>
+          <option value="氧化／生鏽">氧化／生鏽</option>
+          <option value="超期呆滯">超期呆滯</option>
+          <option value="客製退件">客製退件</option>
+          <option value="其他">其他</option>
+        </select>
+      </div>
+      <div>
+        <label for="qStatus">狀態</label>
+        <select id="qStatus">
+          <option value="">全部</option>
+          <option value="posted">已過帳</option>
+          <option value="draft">待審核</option>
+          <option value="void">已作廢</option>
+        </select>
+      </div>
+      <div><label for="qDateFrom">起始日期</label><input id="qDateFrom" type="date"></div>
+      <div><label for="qDateTo">結束日期</label><input id="qDateTo" type="date"></div>
+      <div>
+        <label for="qSort">排序方式</label>
+        <select id="qSort">
+          <option value="dateDesc">日期（新→舊）</option>
+          <option value="amountDesc">報廢金額（高→低）</option>
+          <option value="noDesc">單號（新→舊）</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>報廢單號</th>
+            <th>日期</th>
+            <th>料號／品名</th>
+            <th>原因</th>
+            <th>來源單據</th>
+            <th class="num">數量</th>
+            <th class="num">報廢金額</th>
+            <th>狀態</th>
+            <th class="no-print">操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, deleteData,
+  showMsg, esc, errorText, has
