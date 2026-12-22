@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>供應商主檔｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  td.num, th.num { text-align: right; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .tools > div { min-width: 160px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .sub-note { display: block; color: #5B6475; font-size: 12px; margin-top: 2px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn-row button { margin-top: 0; }
+  .sum-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .sum-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 16px;
+  }
+  .sum-card span { font-size: 14px; color: #5B6475; }
+  .sum-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 2px; }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <section class="sum-cards">
+    <div class="sum-card"><span>供應商總數</span><b id="statTotal">0 家</b></div>
+    <div class="sum-card"><span>合格啟用中</span><b id="statActive">0 家</b></div>
+    <div class="sum-card"><span>平均交期</span><b id="statLead">0 天</b></div>
+    <div class="sum-card"><span>有進貨紀錄</span><b id="statRecvCust">0 家</b></div>
+    <div class="sum-card"><span>累計進貨金額</span><b id="statRecvAmt">NT$ 0</b></div>
+  </section>
+
+  <section class="card">
+    <h2 id="formTitle">新增／修改供應商</h2>
+
+    <div class="row">
+      <div><label for="fCode">供應商編號 *</label><input id="fCode" placeholder="例如 S001"></div>
+      <div style="flex:2;"><label for="fName">供應商名稱 *</label><input id="fName" placeholder="例如 台灣精密鍛造廠"></div>
+      <div><label for="fTaxId">統一編號</label><input id="fTaxId" placeholder="8 碼統編"></div>
+      <div>
+        <label for="fTier">供應商評等</label>
+        <select id="fTier">
+          <option value="A">A 級（核心）</option>
+          <option value="B" selected>B 級（一般）</option>
+          <option value="C">C 級（觀察）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="fCategory">主要供料類別</label>
+        <select id="fCategory">
+          <option value="傳動零件">傳動零件</option>
+          <option value="煞車系統">煞車系統</option>
+          <option value="鋁合金件">鋁合金件</option>
+          <option value="電控模組">電控模組</option>
+          <option value="包裝耗材">包裝耗材</option>
+          <option value="其他">其他</option>
+        </select>
+      </div>
+      <div><label for="fLeadDays">交期天數（Lead Time）</label><input id="fLeadDays" type="number" min="0" step="1" value="7"></div>
+      <div>
+        <label for="fPaymentTerm">付款條件</label>
+        <select id="fPaymentTerm">
+          <option value="月結 30 天">月結 30 天</option>
+          <option value="月結 60 天">月結 60 天</option>
+          <option value="月結 90 天">月結 90 天</option>
+          <option value="貨到付款">貨到付款</option>
+          <option value="預付訂金">預付訂金</option>
+        </select>
+      </div>
+      <div>
+        <label for="fStatus">狀態</label>
+        <select id="fStatus">
+          <option value="active">啟用</option>
+          <option value="disabled">停用</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label for="fContact">聯絡窗口</label><input id="fContact" placeholder="例如 陳專員"></div>
+      <div><label for="fPhone">聯絡電話</label><input id="fPhone" placeholder="例如 04-2688-1234"></div>
+      <div><label for="fEmail">電子郵件</label><input id="fEmail" type="email" placeholder="例如 pur@supplier.com"></div>
+      <div style="flex:2;"><label for="fAddress">工廠／送貨地址</label><input id="fAddress" placeholder="縣市、鄉鎮市區、路街門牌"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fNote">備註（認證資格、最小訂購量、檢驗要求）</label><input id="fNote" placeholder="選填"></div>
+    </div>
+
+    <div class="btn-row" style="margin-top:12px;">
+      <button id="btnSave" type="button">儲存供應商</button>
+      <button id="btnClear" class="secondary" type="button">清空重填</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <h2 style="margin:0;">供應商清單</h2>
+        <p id="recvSyncNote" class="muted" style="margin:4px 0 0;">正在同步 receiving 進貨驗收統計...</p>
+      </div>
+      <div class="btn-row">
+        <button id="btnCsv" class="secondary" type="button">匯出 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools" style="margin-top:12px;">
+      <div style="flex:1;">
+        <label for="qText">搜尋（編號、名稱、統編、窗口、電話、地址）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div>
+        <label for="qCategory">供料類別</label>
+        <select id="qCategory">
+          <option value="">全部</option>
+          <option value="傳動零件">傳動零件</option>
+          <option value="煞車系統">煞車系統</option>
+          <option value="鋁合金件">鋁合金件</option>
+          <option value="電控模組">電控模組</option>
+          <option value="包裝耗材">包裝耗材</option>
+          <option value="其他">其他</option>
+        </select>
+      </div>
+      <div>
+        <label for="qTier">評等</label>
+        <select id="qTier">
+          <option value="">全部</option>
+          <option value="A">A 級</option>
+          <option value="B">B 級</option>
+          <option value="C">C 級</option>
+        </select>
+      </div>
+      <div>
+        <label for="qStatus">狀態</label>
+        <select id="qStatus">
+          <option value="">全部</option>
+          <option value="active">啟用</option>
+          <option value="disabled">停用</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>供應商編號</th>
+            <th>供應商名稱</th>
+            <th>評等</th>
+            <th>供料類別</th>
+            <th class="num">交期</th>
+            <th>付款條件</th>
+            <th>最近進貨</th>
+            <th class="num">累計進貨金額</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import {
+  requirePage, setData, listData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
+
+const $ = id => document.getElementById(id);
+let rows = [];
+let receiving = [];
+let recvStatsByCode = new Map();
+let editingCode = null;
+
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
+async function safeList(col, sortField) {
+  try {
+    const res = sortField ? await listData(col, sortField) : await listData(col);
+    return { rows: Array.isArray(res) ? res : [], ok: true };
+  } catch (_) {
+    try {
+      const res = await listData(col);
+      return { rows: Array.isArray(res) ? res : [], ok: true };
+    } catch (err) {
+      return { rows: [], ok: false, reason: formatErr(err) };
+    }
+  }
+}
+
+function buildReceivingStats(supList, recvList) {
+  const map = new Map();
+  const codeByName = new Map();
+
+  supList.forEach(s => {
+    const code = String(s.code || s.id || "").trim();
+    if (!code) return;
+    map.set(code, {
+      docCount: 0,
+      postedCount: 0,
+      totalAmount: 0,
+      latestDate: "",
+      latestGrnNo: "",
+      latestStatus: ""
+    });
+    const nameKey = String(s.name || "").trim().toLowerCase();
+    if (nameKey && !codeByName.has(nameKey)) codeByName.set(nameKey, code);
+  });
+
+  const validRecvs = recvList.filter(r => r.status !== "void" && r.status !== "cancelled");
+  validRecvs.forEach(r => {
+    const rawCode = String(r.supplierCode || r.vendorCode || "").trim();
+    const nameKey = String(r.supplierName || r.vendorName || "").trim().toLowerCase();
+    const targetCode = map.has(rawCode) ? rawCode : (codeByName.get(nameKey) || "");
+    if (!targetCode) return;
+
+    const stat = map.get(targetCode);
+    const itemsAmt = Array.isArray(r.items)
+      ? r.items.reduce((sum, it) => sum + Number(it.acceptedQty ?? it.qty ?? 0) * Number(it.price ?? it.unitPrice ?? 0), 0)
+      : 0;
+    const amt = Number(r.totalAmount ?? r.subTotal ?? itemsAmt ?? 0);
+    const recvDate = String(r.recvDate || r.date || "");
+    const grnNo = String(r.grnNo || r.id || "");
+    const statusText = r.status === "posted" ? "已過帳" : "待驗收";
+
+    stat.docCount += 1;
+    if (r.status === "posted") {
+      stat.postedCount += 1;
+      stat.totalAmount += Number.isFinite(amt) ? amt : 0;
+    }
+
+    const curKey = `${stat.latestDate}|${stat.latestGrnNo}`;
+    const nextKey = `${recvDate}|${grnNo}`;
+    if (!stat.latestDate || nextKey.localeCompare(curKey) >= 0) {
+      stat.latestDate = recvDate;
+      stat.latestGrnNo = grnNo;
+      stat.latestStatus = statusText;
+    }
+  });
+
+  return map;
+}
+
+function getRecvStat(code) {
+  return recvStatsByCode.get(String(code || "").trim()) || {
+    docCount: 0,
+    postedCount: 0,
+    totalAmount: 0,
+    latestDate: "",
+    latestGrnNo: "",
+    latestStatus: ""
+  };
+}
+
+function renderStats() {
+  const activeRows = rows.filter(r => (r.status || "active") === "active");
+  const leadAvg = activeRows.length
+    ? Math.round(activeRows.reduce((s, r) => s + Number(r.leadDays || 0), 0) / activeRows.length)
+    : 0;
+
+  let recvSupCount = 0;
+  let recvAmtSum = 0;
+  rows.forEach(r => {
+    const st = getRecvStat(r.code || r.id);
+    if (st.docCount > 0) recvSupCount += 1;
+    recvAmtSum += st.totalAmount;
+  });
+
+  $("statTotal").textContent = `${rows.length} 家`;
+  $("statActive").textContent = `${activeRows.length} 家`;
+  $("statLead").textContent = `${leadAvg} 天`;
+  $("statRecvCust").textContent = `${recvSupCount} 家`;
+  $("statRecvAmt").textContent = `NT$ ${Math.round(recvAmtSum).toLocaleString()}`;
+}
+
+function getFiltered() {
+  const text = $("qText").value.trim().toLowerCase();
+  const cat = $("qCategory").value;
+  const tier = $("qTier").value;
+  const st = $("qStatus").value;
+
+  return rows.filter(r => {
+    const code = r.code || r.id;
+    const rCat = r.category || "其他";
+    const rTier = r.tier || "B";
+    const rSt = r.status || "active";
+    const recvStat = getRecvStat(code);
+
+    if (cat && rCat !== cat) return false;
+    if (tier && rTier !== tier) return false;
+    if (st && rSt !== st) return false;
+    if (!text) return true;
+    return [
+      code, r.name, r.taxId, r.contact, r.phone, r.email, r.address, r.note,
+      recvStat.latestGrnNo, recvStat.latestDate
+    ].join(" ").toLowerCase().includes(text);
+  });
+}
+
+function resetForm() {
+  editingCode = null;
+  $("formTitle").textContent = "新增／修改供應商";
+  $("btnSave").textContent = "儲存供應商";
+  $("fCode").disabled = false;
+  $("fCode").value = "";
+  $("fName").value = "";
+  $("fTaxId").value = "";
+  $("fTier").value = "B";
+  $("fCategory").value = "傳動零件";
+  $("fLeadDays").value = 7;
+  $("fPaymentTerm").value = "月結 30 天";
+  $("fStatus").value = "active";
+  $("fContact").value = "";
+  $("fPhone").value = "";
+  $("fEmail").value = "";
+  $("fAddress").value = "";
+  $("fNote").value = "";
+}
+
+function startEdit(code) {
+  const r = rows.find(x => (x.code || x.id) === code);
+  if (!r) return;
+  editingCode = code;
+  $("formTitle").textContent = `修改供應商：${r.code || r.id}`;
+  $("btnSave").textContent = "儲存修改";
+  $("fCode").value = r.code || r.id;
+  $("fCode").disabled = true;
+  $("fName").value = r.name || "";
+  $("fTaxId").value = r.taxId || "";
+  $("fTier").value = r.tier || "B";
+  $("fCategory").value = r.category || "傳動零件";
+  $("fLeadDays").value = Number(r.leadDays || 0);
+  $("fPaymentTerm").value = r.paymentTerm || "月結 30 天";
+  $("fStatus").value = r.status || "active";
+  $("fContact").value = r.contact || "";
+  $("fPhone").value = r.phone || "";
+  $("fEmail").value = r.email || "";
+  $("fAddress").value = r.address || "";
+  $("fNote").value = r.note || "";
+  $("formMsg").className = "msg";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderList() {
+  const list = getFiltered();
+  const isAdmin = hasRole("admin");
+  $("count").textContent = `共 ${list.length} 家供應商`;
+
+  $("list").innerHTML = list.map(r => {
+    const code = r.code || r.id;
+    const isActive = (r.status || "active") === "active";
+    const recvStat = getRecvStat(code);
+    const latestHtml = recvStat.latestGrnNo
+      ? `<b>${esc(recvStat.latestDate || "—")}</b><span class="sub-note">${esc(recvStat.latestGrnNo)}（${esc(recvStat.latestStatus)}）</span>`
+      : '<span class="muted">尚無進貨</span>';
+
+    return `<tr>
+      <td><b>${esc(code)}</b></td>
+      <td>${esc(r.name || "")}</td>
+      <td>${esc(r.tier || "B")} 級</td>
+      <td>${esc(r.category || "其他")}</td>
+      <td class="num">${Number(r.leadDays || 0)} 天</td>
+      <td>${esc(r.paymentTerm || "—")}</td>
+      <td>${latestHtml}</td>
+      <td class="num"><b>NT$ ${Math.round(recvStat.totalAmount).toLocaleString()}</b><span class="sub-note">已過帳 ${recvStat.postedCount} / 共 ${recvStat.docCount} 單</span></td>
+      <td><span class="st ${isActive ? "st-active" : "st-disabled"}">${isActive ? "啟用" : "停用"}</span></td>
+      <td class="btn-row">
+        <button class="small secondary" data-view="${esc(code)}">明細</button>
+        <button class="small secondary" data-edit="${esc(code)}">修改</button>
+        ${isAdmin ? `<button class="small danger" data-del="${esc(code)}">刪除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="10">目前沒有符合的供應商資料</td></tr>';
+
+  document.querySelectorAll("[data-view]").forEach(btn => {
+    btn.onclick = () => {
+      const r = rows.find(x => (x.code || x.id) === btn.dataset.view);
+      if (!r) return;
+      const recvStat = getRecvStat(r.code || r.id);
+      alert(
+        `【供應商明細】${r.code || r.id}｜${r.name || ""}\n` +
+        `評等：${r.tier || "B"} 級｜類別：${r.category || "其他"}｜交期：${Number(r.leadDays || 0)} 天\n` +
+        `統編：${r.taxId || "無"}｜付款條件：${r.paymentTerm || "—"}｜狀態：${(r.status || "active") === "active" ? "啟用" : "停用"}\n` +
+        `聯絡窗口：${r.contact || "—"}｜電話：${r.phone || "—"}｜Email：${r.email || "—"}\n` +
+        `最近進貨：${recvStat.latestGrnNo ? `${recvStat.latestDate} ${recvStat.latestGrnNo}（${recvStat.latestStatus}）` : "無"}\n` +
+        `累計進貨金額：NT$ ${Math.round(recvStat.totalAmount).toLocaleString()}（已過帳 ${recvStat.postedCount} 單／有效單據 ${recvStat.docCount} 單）\n` +
+        `地址：${r.address || "—"}\n` +
+        `備註：${r.note || "無"}`
+      );
+    };
+  });
+
+  document.querySelectorAll("[data-edit]").forEach(btn => {
+    btn.onclick = () => startEdit(btn.dataset.edit);
+  });
+
+  document.querySelectorAll("[data-del]").forEach(btn => {
+    btn.onclick = async () => {
+      const code
