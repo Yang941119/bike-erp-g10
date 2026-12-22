@@ -37,7 +37,7 @@ export const PAGES = [
   { file: "workorders.html", label: "工單管理", roles: ["admin", "production"] },
   { file: "shipments.html", label: "出貨管理", roles: ["admin", "sales", "warehouse"] },
   { file: "unshipped-orders.html", label: "未出貨訂單報表", roles: ["admin", "sales", "warehouse", "production"] },
-  { file: "cost-variance.html", label: "成本差異表", roles: ["admin", "production"] },
+  { file: "cost.html", label: "成本差異表", roles: ["admin", "production"] },
   { file: "members.html",   label: "會員管理", roles: ["admin"] }
 ];
 
