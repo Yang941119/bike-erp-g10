@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>庫存警示與補貨｜自行車零件廠 ERP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  td.num, th.num { text-align: right; }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-card span { display: block; font-size: 14px; color: #5B6475; }
+  .kpi-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 4px; }
+  .kpi-card.warn b { color: var(--warn); }
+  .head-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-group button { margin-top: 0; }
+  .tools {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    margin-top: 14px;
+  }
+  .tools > div { min-width: 170px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .st-zero { background: var(--warnbg); color: var(--warn); font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  .st-low  { background: #FFF3C4; color: #7A5B00; font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  .st-ok   { background: var(--mint); color: var(--teal); font-weight: 700; border-radius: 6px; padding: 2px 8px; font-size: 13px; display: inline-block; }
+  tr.alert-row td { background: #FFF8F5; }
+  @media print {
+    body { background: #fff; }
+    .no-print, #appHeader button { display: none !important; }
+    .card { box-shadow: none; border: 1px solid #ccc; }
+  }
+</style>
+</head>
+<body class="loading">
+<header id="appHeader"></header>
+<main>
+
+  <section class="kpi-grid">
+    <div class="kpi-card warn">
+      <span>已缺貨（庫存 0）</span>
+      <b id="kpiZero">0 項</b>
+    </div>
+    <div class="kpi-card warn">
+      <span>低於安全庫存</span>
+      <b id="kpiLow">0 項</b>
+    </div>
+    <div class="kpi-card">
+      <span>建議補貨總量</span>
+      <b id="kpiSuggestQty">0</b>
+    </div>
+    <div class="kpi-card">
+      <span>預估補貨成本</span>
+      <b id="kpiSuggestCost">NT$ 0</b>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head-bar">
+      <div>
+        <h2 style="margin:0;">庫存警示與補貨建議</h2>
+        <p class="muted" style="margin:4px 0 0;">
+          自動比對 <b>products</b> 現有庫存與安全庫存，並統計 <b>boms</b> 被引用次數以協助排定補貨優先順序
+        </p>
+      </div>
+      <div class="btn-group no-print">
+        <button id="btnReload" class="secondary" type="button">重新整理</button>
+        <button id="btnPrint" class="secondary" type="button">列印清單</button>
+        <button id="btnCsv" type="button">匯出補貨 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools no-print">
+      <div>
+        <label for="qLevel">警示等級</label>
+        <select id="qLevel">
+          <option value="alert">僅警示（缺貨＋低於安全庫存）</option>
+          <option value="zero">只看已缺貨</option>
+          <option value="low">只看低於安全庫存</option>
+          <option value="all">全部品項</option>
+        </select>
+      </div>
+      <div style="flex:1;">
+        <label for="qText">搜尋（料號、品名、規格）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>料號</th>
+            <th>品名</th>
+            <th>規格</th>
+            <th class="num">現有庫存</th>
+            <th class="num">安全庫存</th>
+            <th class="num">BOM 引用數</th>
+            <th class="num">建議補貨量</th>
+            <th class="num">預估成本</th>
+            <th>狀態</th>
+            <th class="no-print">捷徑</th>
+          </tr>
+        </thead>
+        <tbody id="list">
+          <tr><td colspan="10">載入中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div id="msg" class="msg"></div>
+  </section>
+
+</main>
+
+<script type="module">
+import { requirePage, listData, esc, errorText } from "./common.js";
+
+const $ = id => document.getElementById(id);
+let rows = [];
+
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
+async function safeList(col, sortField) {
+  try {
+    const data = sortField ? await listData(col, sortField) : await listData(col);
+    return Array.isArray(data) ? data : [];
+  } catch (_) {
+    try {
+      const data = await listData(col);
+      return Array.isArray(data) ? data : [];
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+function buildRows(products, boms) {
+  const bomRefCount = new Map();
+  boms.forEach(b => {
+    (Array.isArray(b.items) ? b.items : []).forEach(item => {
+      if (!item.code) return;
+      bomRefCount.set(item.code, (bomRefCount.get(item.code) || 0) + 1);
+    });
+  });
+
+  return products.map(p => {
+    const code = p.code || p.id || "";
+    const stock = Number(p.stock || 0);
+    const safety = Number(p.safety || 0);
+    const stdCost = Number(p.stdCost || p.cost || 0);
+    const gap = Math.max(0, safety - stock);
+    const suggestQty = gap > 0 ? gap : 0;
+    const suggestCost = Math.round(suggestQty * stdCost);
+
+    let level = "ok";
+    let label = "正常";
+    let cls = "st-ok";
+    if (stock <= 0 && safety > 0) {
+      level = "zero";
+      label = "已缺貨";
+      cls = "st-zero";
+    } else if (stock < safety) {
+      level = "low";
+      label = "低於安全庫存";
+      cls = "st-low";
+    }
+
+    return {
+      code,
+      name: p.name || "",
+      spec: p.spec || "",
+      unit: p.unit || "個",
+      stock,
+      safety,
+      refCount: bomRefCount.get(code) || 0,
+      suggestQty,
+      suggestCost,
+      level,
+      label,
+      cls
+    };
+  });
+}
+
+function getFiltered() {
+  const level = $("qLevel").value;
+  const text = $("qText").value.trim().toLowerCase();
+
+  return rows
+    .filter(r => {
+      if (level === "alert" && r.level === "ok") return false;
+      if (level === "zero" && r.level !== "zero") return false;
+      if (level === "low" && r.level !== "low") return false;
+      if (!text) return true;
+      return [r.code, r.name, r.spec].join(" ").toLowerCase().includes(text);
+    })
+    .sort((a, b) => b.suggestQty - a.suggestQty || b.refCount - a.refCount);
+}
+
+function render() {
+  const zeroCount = rows.filter(r => r.level === "zero").length;
+  const lowCount = rows.filter(r => r.level === "low").length;
+  const filtered = getFiltered();
+  const totalQty = filtered.reduce((s, r) => s + r.suggestQty, 0);
+  const totalCost = filtered.reduce((s, r) => s + r.suggestCost, 0);
+
+  $("kpiZero").textContent = `${zeroCount} 項`;
+  $("kpiLow").textContent = `${lowCount} 項`;
+  $("kpiSuggestQty").textContent = totalQty.toLocaleString();
+  $("kpiSuggestCost").textContent = `NT$ ${totalCost.toLocaleString()}`;
+  $("count").textContent = `共 ${filtered.length} 項符合條件`;
+
+  $("list").innerHTML = filtered.map(r => `
+    <tr class="${r.level !== "ok" ? "alert-row" : ""}">
+      <td><b>${esc(r.code)}</b></td>
+      <td>${esc(r.name)}</td>
+      <td>${esc(r.spec)}</td>
+      <td class="num">${r.stock.toLocaleString()} ${esc(r.unit)}</td>
+      <td class="num">${r.safety.toLocaleString()}</td>
+      <td class="num">${r.refCount}</td>
+      <td class="num"><b>${r.suggestQty.toLocaleString()}</b></td>
+      <td class="num">NT$ ${r.suggestCost.toLocaleString()}</td>
+      <td><span class="${r.cls}">${esc(r.label)}</span></td>
+      <td class="no-print"><a class="btn small secondary" href="receiving.html" style="margin-top:0;">去驗收</a></td>
+    </tr>
+  `).join("") || '<tr><td colspan="10">目前沒有符合條件的庫存警示品項</td></tr>';
+}
+
+async function loadData() {
+  const [products, boms] = await Promise.all([
+    safeList("products", "code"),
+    safeList("boms", "parentCode")
+  ]);
+  rows = buildRows(products, boms);
+  render();
+}
+
+$("qLevel").onchange = render;
+$("qText").oninput = render;
+$("btnReload").onclick = () => loadData().catch(err => {
+  const el = $("msg");
+  el.textContent = formatErr(err);
+  el.className = "msg err";
+});
+$("btnPrint").onclick = () => window.print();
+
+$("btnCsv").onclick = () => {
+  const head = ["料號", "品名", "規格", "單位", "現有庫存", "安全庫存", "BOM引用數", "建議補貨量", "預估成本", "狀態"];
+  const data = getFiltered().map(r => [
+    r.code, r.name, r.spec, r.unit, r.stock, r.safety, r.refCount, r.suggestQty, r.suggestCost, r.label
+  ]);
+  const csv = [head, ...data]
+    .map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `庫存補貨建議_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+const guardTimer = setTimeout(() => {
+  if (document.body.classList.contains("loading")) {
+    document.body.classList.remove("loading");
+    document.querySelector("main").innerHTML =
+      '<div class="card"><h2>載入逾時</h2><p>尚未取得登入狀態，請先回到 <a href="index.html">登入頁</a> 登入後再開啟此頁面。</p></div>';
+  }
+}, 8000);
+
+try {
+  await requirePage({ roles: ["admin", "production", "warehouse"] });
+  clearTimeout(guardTimer);
+  await loadData();
+} catch (err) {
+  clearTimeout(guardTimer);
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(formatErr(err))}</p></div>`;
+}
+</script>
+</body>
+</html>
