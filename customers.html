@@ -10,6 +10,7 @@
   .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
   .tools > div { min-width: 160px; }
   .muted { color: #5B6475; font-size: 14px; }
+  .sub-note { display: block; color: #5B6475; font-size: 12px; margin-top: 2px; }
   .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .btn-row button { margin-top: 0; }
   .sum-cards {
@@ -35,6 +36,8 @@
   <section class="sum-cards">
     <div class="sum-card"><span>客戶總數</span><b id="statTotal">0 家</b></div>
     <div class="sum-card"><span>啟用中客戶</span><b id="statActive">0 家</b></div>
+    <div class="sum-card"><span>有出貨紀錄客戶</span><b id="statShippedCust">0 家</b></div>
+    <div class="sum-card"><span>累積出貨總額</span><b id="statShippedAmt">NT$ 0</b></div>
     <div class="sum-card"><span>信用額度合計</span><b id="statCredit">NT$ 0</b></div>
   </section>
 
@@ -96,7 +99,10 @@
 
   <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-      <h2 style="margin:0;">客戶清單</h2>
+      <div>
+        <h2 style="margin:0;">客戶清單</h2>
+        <p id="shipSyncNote" class="muted" style="margin:4px 0 0;">正在同步 shipments 出貨統計...</p>
+      </div>
       <div class="btn-row">
         <button id="btnCsv" class="secondary" type="button">匯出 CSV</button>
       </div>
@@ -124,6 +130,14 @@
           <option value="disabled">停用</option>
         </select>
       </div>
+      <div>
+        <label for="qShipped">出貨紀錄</label>
+        <select id="qShipped">
+          <option value="">全部</option>
+          <option value="has">有出貨紀錄</option>
+          <option value="none">尚無出貨紀錄</option>
+        </select>
+      </div>
     </div>
 
     <p id="count" class="muted"></p>
@@ -135,8 +149,9 @@
             <th>客戶名稱</th>
             <th>等級</th>
             <th>聯絡窗口</th>
-            <th>電話</th>
             <th>付款條件</th>
+            <th>最近出貨</th>
+            <th class="num">累積出貨金額</th>
             <th class="num">信用額度</th>
             <th>狀態</th>
             <th>操作</th>
@@ -158,6 +173,8 @@ import {
 
 const $ = id => document.getElementById(id);
 let rows = [];
+let shipments = [];
+let shipStatsByCode = new Map();
 let editingCode = null;
 
 function formatErr(err) {
@@ -166,19 +183,97 @@ function formatErr(err) {
   return err.message || String(err);
 }
 
-async function safeList() {
+async function safeList(col, sortField) {
   try {
-    return await listData("customers", "code");
+    const res = sortField ? await listData(col, sortField) : await listData(col);
+    return { rows: Array.isArray(res) ? res : [], ok: true };
   } catch (_) {
-    return await listData("customers");
+    try {
+      const res = await listData(col);
+      return { rows: Array.isArray(res) ? res : [], ok: true };
+    } catch (err) {
+      return { rows: [], ok: false, reason: formatErr(err) };
+    }
   }
+}
+
+function buildShipmentStats(custList, shipList) {
+  const map = new Map();
+  const codeByName = new Map();
+
+  custList.forEach(c => {
+    const code = String(c.code || c.id || "").trim();
+    if (!code) return;
+    map.set(code, {
+      orderCount: 0,
+      shippedCount: 0,
+      totalAmount: 0,
+      latestDate: "",
+      latestShipNo: "",
+      latestStatus: ""
+    });
+    const nameKey = String(c.name || "").trim().toLowerCase();
+    if (nameKey && !codeByName.has(nameKey)) codeByName.set(nameKey, code);
+  });
+
+  const validShips = shipList.filter(s => s.status !== "void");
+  validShips.forEach(s => {
+    const rawCode = String(s.customerCode || "").trim();
+    const nameKey = String(s.customerName || "").trim().toLowerCase();
+    const targetCode = map.has(rawCode) ? rawCode : (codeByName.get(nameKey) || "");
+    if (!targetCode) return;
+
+    const stat = map.get(targetCode);
+    const amt = Number(s.grandTotal ?? s.subTotal ?? 0);
+    const shipDate = String(s.shipDate || "");
+    const shipNo = String(s.shipNo || s.id || "");
+    const statusText = s.status === "shipped" ? "已出貨" : "待確認";
+
+    stat.orderCount += 1;
+    if (s.status === "shipped") {
+      stat.shippedCount += 1;
+      stat.totalAmount += Number.isFinite(amt) ? amt : 0;
+    }
+
+    const curKey = `${stat.latestDate}|${stat.latestShipNo}`;
+    const nextKey = `${shipDate}|${shipNo}`;
+    if (!stat.latestDate || nextKey.localeCompare(curKey) >= 0) {
+      stat.latestDate = shipDate;
+      stat.latestShipNo = shipNo;
+      stat.latestStatus = statusText;
+    }
+  });
+
+  return map;
+}
+
+function getShipStat(code) {
+  return shipStatsByCode.get(String(code || "").trim()) || {
+    orderCount: 0,
+    shippedCount: 0,
+    totalAmount: 0,
+    latestDate: "",
+    latestShipNo: "",
+    latestStatus: ""
+  };
 }
 
 function renderStats() {
   const activeRows = rows.filter(r => (r.status || "active") === "active");
   const creditSum = activeRows.reduce((s, r) => s + Number(r.creditLimit || 0), 0);
+
+  let shippedCustCount = 0;
+  let shippedAmtSum = 0;
+  rows.forEach(r => {
+    const st = getShipStat(r.code || r.id);
+    if (st.orderCount > 0) shippedCustCount += 1;
+    shippedAmtSum += st.totalAmount;
+  });
+
   $("statTotal").textContent = `${rows.length} 家`;
   $("statActive").textContent = `${activeRows.length} 家`;
+  $("statShippedCust").textContent = `${shippedCustCount} 家`;
+  $("statShippedAmt").textContent = `NT$ ${Math.round(shippedAmtSum).toLocaleString()}`;
   $("statCredit").textContent = `NT$ ${creditSum.toLocaleString()}`;
 }
 
@@ -186,15 +281,22 @@ function getFiltered() {
   const text = $("qText").value.trim().toLowerCase();
   const tier = $("qTier").value;
   const st = $("qStatus").value;
+  const shipFilter = $("qShipped").value;
 
   return rows.filter(r => {
+    const code = r.code || r.id;
     const rTier = r.tier || "B";
     const rSt = r.status || "active";
+    const shipStat = getShipStat(code);
+
     if (tier && rTier !== tier) return false;
     if (st && rSt !== st) return false;
+    if (shipFilter === "has" && shipStat.orderCount === 0) return false;
+    if (shipFilter === "none" && shipStat.orderCount > 0) return false;
     if (!text) return true;
     return [
-      r.code || r.id, r.name, r.taxId, r.contact, r.phone, r.email, r.address, r.note
+      code, r.name, r.taxId, r.contact, r.phone, r.email, r.address, r.note,
+      shipStat.latestShipNo, shipStat.latestDate
     ].join(" ").toLowerCase().includes(text);
   });
 }
@@ -249,13 +351,19 @@ function renderList() {
   $("list").innerHTML = list.map(r => {
     const code = r.code || r.id;
     const isActive = (r.status || "active") === "active";
+    const shipStat = getShipStat(code);
+    const latestHtml = shipStat.latestShipNo
+      ? `<b>${esc(shipStat.latestDate || "—")}</b><span class="sub-note">${esc(shipStat.latestShipNo)}（${esc(shipStat.latestStatus)}）</span>`
+      : '<span class="muted">尚無出貨</span>';
+
     return `<tr>
       <td><b>${esc(code)}</b></td>
       <td>${esc(r.name || "")}</td>
       <td>${esc(r.tier || "B")} 級</td>
-      <td>${esc(r.contact || "—")}</td>
-      <td>${esc(r.phone || "—")}</td>
+      <td>${esc(r.contact || "—")}<span class="sub-note">${esc(r.phone || "")}</span></td>
       <td>${esc(r.paymentTerm || "—")}</td>
+      <td>${latestHtml}</td>
+      <td class="num"><b>NT$ ${Math.round(shipStat.totalAmount).toLocaleString()}</b><span class="sub-note">已出 ${shipStat.shippedCount} / 共 ${shipStat.orderCount} 單</span></td>
       <td class="num">NT$ ${Number(r.creditLimit || 0).toLocaleString()}</td>
       <td><span class="st ${isActive ? "st-active" : "st-disabled"}">${isActive ? "啟用" : "停用"}</span></td>
       <td class="btn-row">
@@ -264,17 +372,20 @@ function renderList() {
         ${isAdmin ? `<button class="small danger" data-del="${esc(code)}">刪除</button>` : ""}
       </td>
     </tr>`;
-  }).join("") || '<tr><td colspan="9">目前沒有符合的客戶資料</td></tr>';
+  }).join("") || '<tr><td colspan="10">目前沒有符合的客戶資料</td></tr>';
 
   document.querySelectorAll("[data-view]").forEach(btn => {
     btn.onclick = () => {
       const r = rows.find(x => (x.code || x.id) === btn.dataset.view);
       if (!r) return;
+      const shipStat = getShipStat(r.code || r.id);
       alert(
         `【客戶明細】${r.code || r.id}｜${r.name || ""}\n` +
         `等級：${r.tier || "B"} 級｜統編：${r.taxId || "無"}｜狀態：${(r.status || "active") === "active" ? "啟用" : "停用"}\n` +
         `聯絡窗口：${r.contact || "—"}｜電話：${r.phone || "—"}｜Email：${r.email || "—"}\n` +
         `付款條件：${r.paymentTerm || "—"}｜信用額度：NT$ ${Number(r.creditLimit || 0).toLocaleString()}\n` +
+        `最近出貨：${shipStat.latestShipNo ? `${shipStat.latestDate} ${shipStat.latestShipNo}（${shipStat.latestStatus}）` : "無"}\n` +
+        `累積出貨金額：NT$ ${Math.round(shipStat.totalAmount).toLocaleString()}（已出貨 ${shipStat.shippedCount} 單／有效單據 ${shipStat.orderCount} 單）\n` +
         `地址：${r.address || "—"}\n` +
         `備註：${r.note || "無"}`
       );
@@ -303,7 +414,18 @@ function renderList() {
 
 async function loadAll() {
   try {
-    rows = await safeList();
+    const [custRes, shipRes] = await Promise.all([
+      safeList("customers", "code"),
+      safeList("shipments", "shipNo")
+    ]);
+    rows = custRes.rows;
+    shipments = shipRes.rows;
+    shipStatsByCode = buildShipmentStats(rows, shipments);
+
+    $("shipSyncNote").textContent = shipRes.ok
+      ? `已比對 shipments 集合（共 ${shipments.length} 筆出貨單，已排除作廢單據）`
+      : `shipments 暫無法讀取（${shipRes.reason}），目前僅顯示客戶主檔`;
+
     renderStats();
     renderList();
   } catch (err) {
@@ -347,22 +469,32 @@ $("btnSave").onclick = async () => {
 };
 
 $("btnClear").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
-["qText"].forEach(id => { $(id).oninput = renderList; });
-["qTier", "qStatus"].forEach(id => { $(id).onchange = renderList; });
+$("qText").oninput = renderList;
+["qTier", "qStatus", "qShipped"].forEach(id => { $(id).onchange = renderList; });
 
 $("btnCsv").onclick = () => {
-  const head = ["客戶編號", "客戶名稱", "等級", "統編", "聯絡窗口", "電話", "Email", "付款條件", "信用額度", "地址", "狀態", "備註"];
-  const data = getFiltered().map(r => [
-    r.code || r.id, r.name || "", r.tier || "B", r.taxId || "", r.contact || "",
-    r.phone || "", r.email || "", r.paymentTerm || "", Number(r.creditLimit || 0),
-    r.address || "", r.status || "active", r.note || ""
-  ]);
+  const head = [
+    "客戶編號", "客戶名稱", "等級", "統編", "聯絡窗口", "電話", "Email",
+    "付款條件", "最近出貨日期", "最近出貨單號", "已出貨單數", "有效出貨單數",
+    "累積出貨金額", "信用額度", "地址", "狀態", "備註"
+  ];
+  const data = getFiltered().map(r => {
+    const code = r.code || r.id;
+    const shipStat = getShipStat(code);
+    return [
+      code, r.name || "", r.tier || "B", r.taxId || "", r.contact || "",
+      r.phone || "", r.email || "", r.paymentTerm || "", shipStat.latestDate,
+      shipStat.latestShipNo, shipStat.shippedCount, shipStat.orderCount,
+      Math.round(shipStat.totalAmount), Number(r.creditLimit || 0),
+      r.address || "", r.status || "active", r.note || ""
+    ];
+  });
   const csv = [head, ...data]
     .map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
     .join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
-  a.download = `客戶主檔_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `客戶主檔_出貨統計_${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
 };
 
