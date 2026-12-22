@@ -5,73 +5,386 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>客戶主檔｜自行車零件廠 ERP</title>
 <link rel="stylesheet" href="style.css">
-<!--
-  客戶主檔（範例功能頁）：新增、列出、刪除客戶
-  集合名稱：customers｜文件編號：客戶編號（例如 C001），所以編號不會重複
-  可以參考這個檔案，請 AI 做出產品主檔、訂單等其他功能頁
--->
+<style>
+  td.num, th.num { text-align: right; }
+  .tools { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .tools > div { min-width: 160px; }
+  .muted { color: #5B6475; font-size: 14px; }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn-row button { margin-top: 0; }
+  .sum-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .sum-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 16px;
+  }
+  .sum-card span { font-size: 14px; color: #5B6475; }
+  .sum-card b { display: block; font-size: 22px; color: var(--teal); margin-top: 2px; }
+</style>
 </head>
 <body class="loading">
 <header id="appHeader"></header>
 <main>
-  <section class="card">
-    <h2>客戶主檔</h2>
-    <div class="row">
-      <div><label for="cCode">客戶編號</label><input id="cCode" placeholder="C001"></div>
-      <div><label for="cName">客戶名稱</label><input id="cName" placeholder="大雅單車有限公司"></div>
-      <div><label for="cPhone">電話</label><input id="cPhone" placeholder="04-1234-5678"></div>
-    </div>
-    <button id="btnAdd">儲存客戶</button>
-    <div id="msg" class="msg"></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>客戶編號</th><th>客戶名稱</th><th>電話</th><th>最後修改者</th><th></th></tr></thead>
-      <tbody id="list"></tbody>
-    </table></div>
+
+  <section class="sum-cards">
+    <div class="sum-card"><span>客戶總數</span><b id="statTotal">0 家</b></div>
+    <div class="sum-card"><span>啟用中客戶</span><b id="statActive">0 家</b></div>
+    <div class="sum-card"><span>信用額度合計</span><b id="statCredit">NT$ 0</b></div>
   </section>
+
+  <section class="card">
+    <h2 id="formTitle">新增／修改客戶</h2>
+
+    <div class="row">
+      <div><label for="fCode">客戶編號 *</label><input id="fCode" placeholder="例如 C001"></div>
+      <div style="flex:2;"><label for="fName">客戶名稱 *</label><input id="fName" placeholder="例如 捷安特經銷商／自行車行"></div>
+      <div><label for="fTaxId">統一編號</label><input id="fTaxId" placeholder="8 碼統編"></div>
+      <div>
+        <label for="fTier">客戶等級</label>
+        <select id="fTier">
+          <option value="A">A 級（主力）</option>
+          <option value="B" selected>B 級（一般）</option>
+          <option value="C">C 級（零星）</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div><label for="fContact">聯絡窗口</label><input id="fContact" placeholder="例如 王經理"></div>
+      <div><label for="fPhone">聯絡電話</label><input id="fPhone" placeholder="例如 04-2345-6789"></div>
+      <div><label for="fEmail">電子郵件</label><input id="fEmail" type="email" placeholder="例如 sales@example.com"></div>
+      <div>
+        <label for="fStatus">狀態</label>
+        <select id="fStatus">
+          <option value="active">啟用</option>
+          <option value="disabled">停用</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="fPaymentTerm">付款條件</label>
+        <select id="fPaymentTerm">
+          <option value="月結 30 天">月結 30 天</option>
+          <option value="月結 60 天">月結 60 天</option>
+          <option value="月結 90 天">月結 90 天</option>
+          <option value="貨到付款">貨到付款</option>
+          <option value="預付訂金">預付訂金</option>
+        </select>
+      </div>
+      <div><label for="fCreditLimit">信用額度（NT$）</label><input id="fCreditLimit" type="number" min="0" step="1000" value="0"></div>
+      <div style="flex:2;"><label for="fAddress">送貨／帳單地址</label><input id="fAddress" placeholder="縣市、鄉鎮市區、路街門牌"></div>
+    </div>
+
+    <div class="row">
+      <div><label for="fNote">備註（交貨時段、開票要求、特殊規格）</label><input id="fNote" placeholder="選填"></div>
+    </div>
+
+    <div class="btn-row" style="margin-top:12px;">
+      <button id="btnSave" type="button">儲存客戶</button>
+      <button id="btnClear" class="secondary" type="button">清空重填</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <h2 style="margin:0;">客戶清單</h2>
+      <div class="btn-row">
+        <button id="btnCsv" class="secondary" type="button">匯出 CSV</button>
+      </div>
+    </div>
+
+    <div class="tools" style="margin-top:12px;">
+      <div style="flex:1;">
+        <label for="qText">搜尋（編號、名稱、統編、窗口、電話、地址）</label>
+        <input id="qText" placeholder="輸入關鍵字">
+      </div>
+      <div>
+        <label for="qTier">客戶等級</label>
+        <select id="qTier">
+          <option value="">全部</option>
+          <option value="A">A 級</option>
+          <option value="B">B 級</option>
+          <option value="C">C 級</option>
+        </select>
+      </div>
+      <div>
+        <label for="qStatus">狀態</label>
+        <select id="qStatus">
+          <option value="">全部</option>
+          <option value="active">啟用</option>
+          <option value="disabled">停用</option>
+        </select>
+      </div>
+    </div>
+
+    <p id="count" class="muted"></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>客戶編號</th>
+            <th>客戶名稱</th>
+            <th>等級</th>
+            <th>聯絡窗口</th>
+            <th>電話</th>
+            <th>付款條件</th>
+            <th class="num">信用額度</th>
+            <th>狀態</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="list"></tbody>
+      </table>
+    </div>
+    <div id="listMsg" class="msg"></div>
+  </section>
+
 </main>
 
 <script type="module">
-import { requirePage, setData, listData, deleteData, showMsg, esc, errorText } from "./common.js";
+import {
+  requirePage, setData, listData, deleteData,
+  showMsg, esc, errorText, hasRole
+} from "./common.js";
 
-// 這一頁：所有已核准的人都能用；只想給某些角色用，就改成 requirePage({ roles: ["admin", "sales"] })
-await requirePage();
+const $ = id => document.getElementById(id);
+let rows = [];
+let editingCode = null;
 
-async function load() {
+function formatErr(err) {
+  if (!err) return "發生未知錯誤";
+  if (err.code) return errorText(err);
+  return err.message || String(err);
+}
+
+async function safeList() {
   try {
-    const rows = await listData("customers", "code");
-    document.getElementById("list").innerHTML = rows.map(c => `
-      <tr><td>${esc(c.code)}</td><td>${esc(c.name)}</td><td>${esc(c.phone)}</td>
-        <td>${esc(c.updatedBy || c.createdBy)}</td>
-        <td><button class="small danger" data-del="${esc(c.id)}">刪除</button></td></tr>`).join("")
-      || '<tr><td colspan="5">目前沒有資料</td></tr>';
-    document.querySelectorAll("[data-del]").forEach(btn => {
-      btn.onclick = async () => {
-        if (!confirm("確定要刪除這筆客戶嗎？")) return;
-        try { await deleteData("customers", btn.dataset.del); load(); }
-        catch (err) { showMsg("msg", errorText(err), "err"); }
-      };
-    });
-  } catch (err) {
-    showMsg("msg", errorText(err), "err");
+    return await listData("customers", "code");
+  } catch (_) {
+    return await listData("customers");
   }
 }
 
-document.getElementById("btnAdd").onclick = async () => {
-  const code = document.getElementById("cCode").value.trim().toUpperCase();
-  const name = document.getElementById("cName").value.trim();
-  const phone = document.getElementById("cPhone").value.trim();
-  if (!code || !name) return showMsg("msg", "客戶編號和客戶名稱必填", "err");
+function renderStats() {
+  const activeRows = rows.filter(r => (r.status || "active") === "active");
+  const creditSum = activeRows.reduce((s, r) => s + Number(r.creditLimit || 0), 0);
+  $("statTotal").textContent = `${rows.length} 家`;
+  $("statActive").textContent = `${activeRows.length} 家`;
+  $("statCredit").textContent = `NT$ ${creditSum.toLocaleString()}`;
+}
+
+function getFiltered() {
+  const text = $("qText").value.trim().toLowerCase();
+  const tier = $("qTier").value;
+  const st = $("qStatus").value;
+
+  return rows.filter(r => {
+    const rTier = r.tier || "B";
+    const rSt = r.status || "active";
+    if (tier && rTier !== tier) return false;
+    if (st && rSt !== st) return false;
+    if (!text) return true;
+    return [
+      r.code || r.id, r.name, r.taxId, r.contact, r.phone, r.email, r.address, r.note
+    ].join(" ").toLowerCase().includes(text);
+  });
+}
+
+function resetForm() {
+  editingCode = null;
+  $("formTitle").textContent = "新增／修改客戶";
+  $("btnSave").textContent = "儲存客戶";
+  $("fCode").disabled = false;
+  $("fCode").value = "";
+  $("fName").value = "";
+  $("fTaxId").value = "";
+  $("fTier").value = "B";
+  $("fContact").value = "";
+  $("fPhone").value = "";
+  $("fEmail").value = "";
+  $("fStatus").value = "active";
+  $("fPaymentTerm").value = "月結 30 天";
+  $("fCreditLimit").value = 0;
+  $("fAddress").value = "";
+  $("fNote").value = "";
+}
+
+function startEdit(code) {
+  const r = rows.find(x => (x.code || x.id) === code);
+  if (!r) return;
+  editingCode = code;
+  $("formTitle").textContent = `修改客戶：${r.code || r.id}`;
+  $("btnSave").textContent = "儲存修改";
+  $("fCode").value = r.code || r.id;
+  $("fCode").disabled = true;
+  $("fName").value = r.name || "";
+  $("fTaxId").value = r.taxId || "";
+  $("fTier").value = r.tier || "B";
+  $("fContact").value = r.contact || "";
+  $("fPhone").value = r.phone || "";
+  $("fEmail").value = r.email || "";
+  $("fStatus").value = r.status || "active";
+  $("fPaymentTerm").value = r.paymentTerm || "月結 30 天";
+  $("fCreditLimit").value = Number(r.creditLimit || 0);
+  $("fAddress").value = r.address || "";
+  $("fNote").value = r.note || "";
+  $("formMsg").className = "msg";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderList() {
+  const list = getFiltered();
+  const isAdmin = hasRole("admin");
+  $("count").textContent = `共 ${list.length} 家客戶`;
+
+  $("list").innerHTML = list.map(r => {
+    const code = r.code || r.id;
+    const isActive = (r.status || "active") === "active";
+    return `<tr>
+      <td><b>${esc(code)}</b></td>
+      <td>${esc(r.name || "")}</td>
+      <td>${esc(r.tier || "B")} 級</td>
+      <td>${esc(r.contact || "—")}</td>
+      <td>${esc(r.phone || "—")}</td>
+      <td>${esc(r.paymentTerm || "—")}</td>
+      <td class="num">NT$ ${Number(r.creditLimit || 0).toLocaleString()}</td>
+      <td><span class="st ${isActive ? "st-active" : "st-disabled"}">${isActive ? "啟用" : "停用"}</span></td>
+      <td class="btn-row">
+        <button class="small secondary" data-view="${esc(code)}">明細</button>
+        <button class="small secondary" data-edit="${esc(code)}">修改</button>
+        ${isAdmin ? `<button class="small danger" data-del="${esc(code)}">刪除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="9">目前沒有符合的客戶資料</td></tr>';
+
+  document.querySelectorAll("[data-view]").forEach(btn => {
+    btn.onclick = () => {
+      const r = rows.find(x => (x.code || x.id) === btn.dataset.view);
+      if (!r) return;
+      alert(
+        `【客戶明細】${r.code || r.id}｜${r.name || ""}\n` +
+        `等級：${r.tier || "B"} 級｜統編：${r.taxId || "無"}｜狀態：${(r.status || "active") === "active" ? "啟用" : "停用"}\n` +
+        `聯絡窗口：${r.contact || "—"}｜電話：${r.phone || "—"}｜Email：${r.email || "—"}\n` +
+        `付款條件：${r.paymentTerm || "—"}｜信用額度：NT$ ${Number(r.creditLimit || 0).toLocaleString()}\n` +
+        `地址：${r.address || "—"}\n` +
+        `備註：${r.note || "無"}`
+      );
+    };
+  });
+
+  document.querySelectorAll("[data-edit]").forEach(btn => {
+    btn.onclick = () => startEdit(btn.dataset.edit);
+  });
+
+  document.querySelectorAll("[data-del]").forEach(btn => {
+    btn.onclick = async () => {
+      const code = btn.dataset.del;
+      if (!confirm(`確定要刪除客戶 ${code}？`)) return;
+      try {
+        await deleteData("customers", code);
+        showMsg("listMsg", `已刪除客戶 ${code}`, "ok");
+        if (editingCode === code) resetForm();
+        await loadAll();
+      } catch (err) {
+        showMsg("listMsg", formatErr(err), "err");
+      }
+    };
+  });
+}
+
+async function loadAll() {
   try {
-    await setData("customers", code, { code, name, phone });   // 同編號 = 修改，不會重複
-    showMsg("msg", "已儲存客戶 " + code, "ok");
-    ["cCode", "cName", "cPhone"].forEach(id => document.getElementById(id).value = "");
-    load();
+    rows = await safeList();
+    renderStats();
+    renderList();
   } catch (err) {
-    showMsg("msg", errorText(err), "err");
+    showMsg("listMsg", formatErr(err), "err");
+  }
+}
+
+$("btnSave").onclick = async () => {
+  const code = $("fCode").value.trim();
+  const name = $("fName").value.trim();
+  if (!code || !name) {
+    return showMsg("formMsg", "客戶編號與客戶名稱為必填", "err");
+  }
+
+  const payload = {
+    code,
+    name,
+    taxId: $("fTaxId").value.trim(),
+    tier: $("fTier").value,
+    contact: $("fContact").value.trim(),
+    phone: $("fPhone").value.trim(),
+    email: $("fEmail").value.trim(),
+    status: $("fStatus").value,
+    paymentTerm: $("fPaymentTerm").value,
+    creditLimit: Math.max(0, Number($("fCreditLimit").value || 0)),
+    address: $("fAddress").value.trim(),
+    note: $("fNote").value.trim()
+  };
+
+  try {
+    $("btnSave").disabled = true;
+    await setData("customers", code, payload);
+    showMsg("formMsg", `${editingCode ? "已更新" : "已儲存"}客戶 ${code}（${name}）`, "ok");
+    await loadAll();
+    resetForm();
+  } catch (err) {
+    showMsg("formMsg", formatErr(err), "err");
+  } finally {
+    $("btnSave").disabled = false;
   }
 };
 
-load();
+$("btnClear").onclick = () => { resetForm(); $("formMsg").className = "msg"; };
+["qText"].forEach(id => { $(id).oninput = renderList; });
+["qTier", "qStatus"].forEach(id => { $(id).onchange = renderList; });
+
+$("btnCsv").onclick = () => {
+  const head = ["客戶編號", "客戶名稱", "等級", "統編", "聯絡窗口", "電話", "Email", "付款條件", "信用額度", "地址", "狀態", "備註"];
+  const data = getFiltered().map(r => [
+    r.code || r.id, r.name || "", r.tier || "B", r.taxId || "", r.contact || "",
+    r.phone || "", r.email || "", r.paymentTerm || "", Number(r.creditLimit || 0),
+    r.address || "", r.status || "active", r.note || ""
+  ]);
+  const csv = [head, ...data]
+    .map(row => row.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(","))
+    .join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `客戶主檔_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+};
+
+const guardTimer = setTimeout(() => {
+  if (document.body.classList.contains("loading")) {
+    document.body.classList.remove("loading");
+    document.querySelector("main").innerHTML =
+      '<div class="card"><h2>載入逾時</h2><p>尚未取得登入狀態，請先回到 <a href="index.html">登入頁</a> 登入後再開啟此頁面。</p></div>';
+  }
+}, 8000);
+
+try {
+  await requirePage();
+  clearTimeout(guardTimer);
+  await loadAll();
+  resetForm();
+} catch (err) {
+  clearTimeout(guardTimer);
+  document.body.classList.remove("loading");
+  document.querySelector("main").innerHTML =
+    `<div class="card"><p class="msg err" style="display:block;">${esc(formatErr(err))}</p></div>`;
+}
 </script>
 </body>
 </html>
